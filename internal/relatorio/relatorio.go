@@ -46,7 +46,7 @@ type Dados struct {
 }
 
 func Gerar(s *nucleo.Sessao, d portao.Decisao, saida string) error {
-	if err := os.MkdirAll(filepath.Join(saida, "evidencias"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(saida, "evidencias"), 0o750); err != nil {
 		return err
 	}
 	// evidências copiadas para o relatório abrir offline, como artefato da CI
@@ -56,21 +56,24 @@ func Gerar(s *nucleo.Sessao, d portao.Decisao, saida string) error {
 			if _, err := os.Stat(dst); err == nil {
 				continue
 			}
-			b, err := os.ReadFile(filepath.Join(s.Pasta, filepath.FromSlash(ev.Caminho)))
+			b, err := os.ReadFile(filepath.Join(s.Pasta, filepath.FromSlash(ev.Caminho))) // #nosec G304 -- caminho do cofre gerado pelo próprio eqa
 			if err != nil {
 				continue // a auditoria já acusa
 			}
-			os.MkdirAll(filepath.Dir(dst), 0o755)
-			if err := os.WriteFile(dst, b, 0o644); err != nil {
+			if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+				return err
+			}
+			// #nosec G703 -- ev.Caminho é gerado pelo cofre (evidencias/xx/<sha256>.ext)
+			if err := os.WriteFile(dst, b, 0o600); err != nil {
 				return err
 			}
 		}
 	}
 	mj, _ := json.MarshalIndent(d.Metricas, "", "  ")
-	if err := os.WriteFile(filepath.Join(saida, "metrics.json"), mj, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(saida, "metrics.json"), mj, 0o600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(saida, "resumo.md"), []byte(ci.Markdown(d)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(saida, "resumo.md"), []byte(ci.Markdown(d)), 0o600); err != nil {
 		return err
 	}
 	dados := Dados{Decisao: d, M: d.Metricas, E: s.Estado, Execucoes: map[string][]nucleo.Execucao{}}
@@ -81,7 +84,7 @@ func Gerar(s *nucleo.Sessao, d portao.Decisao, saida string) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.Create(filepath.Join(saida, "index.html"))
+	f, err := os.Create(filepath.Join(saida, "index.html")) // #nosec G304 -- pasta de saída informada por quem roda a CLI
 	if err != nil {
 		return err
 	}

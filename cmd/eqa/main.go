@@ -151,7 +151,7 @@ func analisar(fs *flag.FlagSet, args []string) ([]string, error) {
 
 func imprimir(w io.Writer, comoJSON bool, v any, texto string) {
 	if comoJSON {
-		json.NewEncoder(w).Encode(v)
+		_ = json.NewEncoder(w).Encode(v) // saída padrão: sem a quem reportar falha de escrita
 		return
 	}
 	fmt.Fprintln(w, texto)
@@ -194,7 +194,7 @@ func executar(args []string, in io.Reader, out io.Writer) error {
 		}
 		if _, err := os.Stat(arq); err == nil {
 			fmt.Fprintln(out, arq, "já existe; mantido")
-		} else if err := os.WriteFile(arq, []byte(strings.ReplaceAll(config.Modelo, "{{projeto}}", *projeto)), 0o644); err != nil {
+		} else if err := os.WriteFile(arq, []byte(strings.ReplaceAll(config.Modelo, "{{projeto}}", *projeto)), 0o600); err != nil { // #nosec G703 -- caminho informado por quem roda a CLI
 			return err
 		} else {
 			fmt.Fprintln(out, arq, "criado: declare os ambientes e a política do portão")
@@ -203,10 +203,11 @@ func executar(args []string, in io.Reader, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		os.MkdirAll(cfg.PastaEstado, 0o755)
+		if err := os.MkdirAll(cfg.PastaEstado, 0o750); err != nil {
+			return err
+		}
 		// relatórios gerados não vão para o Git; o registro e as evidências podem ir (são a prova)
-		os.WriteFile(filepath.Join(cfg.PastaEstado, ".gitattributes"), []byte("evidencias/** binary -diff\n*.jsonl -diff merge=union\n"), 0o644)
-		return nil
+		return os.WriteFile(filepath.Join(cfg.PastaEstado, ".gitattributes"), []byte("evidencias/** binary -diff\n*.jsonl -diff merge=union\n"), 0o600)
 
 	case "rodada":
 		if len(resto) == 0 {
@@ -517,7 +518,7 @@ func executar(args []string, in io.Reader, out io.Writer) error {
 		}
 		p := s.Auditar(*pub)
 		if c.json {
-			json.NewEncoder(out).Encode(map[string]any{"cabeca": s.Livro.Cabeca(), "eventos": len(s.Livro.Eventos), "problemas": p})
+			_ = json.NewEncoder(out).Encode(map[string]any{"cabeca": s.Livro.Cabeca(), "eventos": len(s.Livro.Eventos), "problemas": p})
 		} else if len(p) == 0 {
 			fmt.Fprintf(out, "✔ íntegra: %d eventos, %d execuções, cabeça %s\n", len(s.Livro.Eventos), len(s.Estado.Execucoes), s.Livro.Cabeca())
 		} else {
@@ -576,11 +577,11 @@ func executar(args []string, in io.Reader, out io.Writer) error {
 		if err != nil || len(pos) != 1 {
 			return errors.New("use: eqa sondar URL")
 		}
-		r, err := (&http.Client{Timeout: 5 * time.Second}).Get(pos[0])
+		r, err := (&http.Client{Timeout: 5 * time.Second}).Get(pos[0]) // #nosec G704 -- healthcheck: a URL é a do próprio contêiner
 		if err != nil {
 			return err
 		}
-		r.Body.Close()
+		_ = r.Body.Close()
 		if r.StatusCode != http.StatusOK {
 			return fmt.Errorf("%s respondeu %d", pos[0], r.StatusCode)
 		}
@@ -638,7 +639,7 @@ func expandir(xs []string) []string {
 }
 
 func git(args ...string) string {
-	b, err := exec.Command("git", args...).Output()
+	b, err := exec.Command("git", args...).Output() // #nosec G204 -- comando fixo; argumentos são constantes do código
 	if err != nil {
 		return ""
 	}

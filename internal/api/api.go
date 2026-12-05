@@ -93,7 +93,7 @@ type Runner struct {
 var sensivel = regexp.MustCompile(`(?i)^(authorization|cookie|set-cookie|x-api-key|proxy-authorization|x-auth-token)$`)
 
 func (r Runner) Executar(s *nucleo.Sessao, caminhoSpec string) ([]ResultadoCenario, error) {
-	b, err := os.ReadFile(caminhoSpec)
+	b, err := os.ReadFile(caminhoSpec) // #nosec G304 -- caminho informado por quem roda a CLI
 	if err != nil {
 		return nil, err
 	}

@@ -31,13 +31,13 @@ func (s *Sessao) Auditar(publicado string) []Problema {
 		}
 	}
 	if publicado != "" {
-		b, err := os.ReadFile(publicado)
+		b, err := os.ReadFile(publicado) // #nosec G304 -- caminho informado por quem roda a CLI
 		if err != nil {
 			out = append(out, Problema{"publicado", err.Error()})
 		} else {
 			var pub, atual any
 			calc, _ := json.Marshal(Calcular(s.Estado))
-			json.Unmarshal(calc, &atual)
+			_ = json.Unmarshal(calc, &atual) // calc acabou de ser gerado por json.Marshal
 			if err := json.Unmarshal(b, &pub); err != nil {
 				out = append(out, Problema{"publicado", "metrics.json inválido"})
 			} else if !reflect.DeepEqual(pub, atual) {

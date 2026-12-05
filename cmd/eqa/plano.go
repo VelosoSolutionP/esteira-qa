@@ -39,7 +39,7 @@ type plano struct {
 }
 
 func aplicarPlano(s *nucleo.Sessao, arq string) (map[string]int, error) {
-	b, err := os.ReadFile(arq)
+	b, err := os.ReadFile(arq) // #nosec G304 G703 -- caminho informado por quem roda a CLI
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +142,7 @@ func exportarJUnit(s *nucleo.Sessao, arq string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(arq, append([]byte(xml.Header), b...), 0o644)
+	return os.WriteFile(arq, append([]byte(xml.Header), b...), 0o600) // #nosec G703 -- caminho informado por quem roda a CLI
 }
 
 func nz(s, d string) string {

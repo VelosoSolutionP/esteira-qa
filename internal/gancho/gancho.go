@@ -57,7 +57,7 @@ func avaliar(cfg *config.Config, e entrada) (string, string) {
 		Comando  string `json:"command"`
 		URL      string `json:"url"`
 	}
-	json.Unmarshal(e.Dados, &d)
+	_ = json.Unmarshal(e.Dados, &d) // ferramenta sem esses campos: nada a conferir
 	estado := strings.Trim(filepath.ToSlash(cfg.PastaEstado), "/") + "/"
 	noEstado := func(p string) bool {
 		p = filepath.ToSlash(p)
@@ -105,7 +105,7 @@ func avaliar(cfg *config.Config, e entrada) (string, string) {
 // Parada impede encerrar a sessão com o registro ou as evidências corrompidos.
 func Parada(cfg *config.Config, r io.Reader, w io.Writer) error {
 	var e entrada
-	json.NewDecoder(r).Decode(&e)
+	_ = json.NewDecoder(r).Decode(&e) // entrada ilegível: trata como parada comum
 	if e.StopAtivo {
 		return nil
 	}

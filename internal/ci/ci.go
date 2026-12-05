@@ -79,9 +79,10 @@ func Emitir(w io.Writer, formato string, ctx Contexto, d portao.Decisao) error {
 		}
 		fmt.Fprint(w, Texto(d))
 		if p := os.Getenv("GITHUB_STEP_SUMMARY"); p != "" {
-			if f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			// #nosec G304 G703 -- GITHUB_STEP_SUMMARY é definido pelo runner do GitHub
+			if f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 				fmt.Fprint(f, Markdown(d))
-				f.Close()
+				_ = f.Close() // resumo é opcional: a decisão já saiu no log
 			}
 		}
 	case "gitlab":

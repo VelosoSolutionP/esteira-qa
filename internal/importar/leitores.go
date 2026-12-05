@@ -188,7 +188,7 @@ func LerGoTest(b []byte, _ string) ([]Caso, error) {
 		}
 		switch e.Action {
 		case "output":
-			saidas[k].WriteString(e.Output)
+			_, _ = saidas[k].WriteString(e.Output) // strings.Builder não falha
 		case "pass", "fail", "skip":
 			st := map[string]nucleo.Status{"pass": nucleo.Passou, "fail": nucleo.Falhou, "skip": nucleo.Pulado}[e.Action]
 			if _, ok := casos[k]; !ok {

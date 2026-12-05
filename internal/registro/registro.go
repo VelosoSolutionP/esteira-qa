@@ -116,7 +116,7 @@ func (l *Livro) Anexar(tipo string, dados any) (Evento, error) {
 	if err != nil {
 		return Evento{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(l.Caminho), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(l.Caminho), 0o750); err != nil {
 		return Evento{}, err
 	}
 	liberar, err := travar(l.Caminho + ".trava")
@@ -133,16 +133,16 @@ func (l *Livro) Anexar(tipo string, dados any) (Evento, error) {
 	e := Evento{Seq: len(l.Eventos) + 1, Tipo: tipo, Em: time.Now().UTC().Format(time.RFC3339Nano), Ant: l.Cabeca(), Dados: raw}
 	e.Hash = e.Selo()
 	linha, _ := json.Marshal(e)
-	f, err := os.OpenFile(l.Caminho, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(l.Caminho, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return Evento{}, err
 	}
 	if _, err := f.Write(append(linha, '\n')); err != nil {
-		f.Close()
+		_ = f.Close()
 		return Evento{}, err
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
+		_ = f.Close()
 		return Evento{}, err
 	}
 	if err := f.Close(); err != nil {
@@ -157,17 +157,19 @@ func (l *Livro) Anexar(tipo string, dados any) (Evento, error) {
 func travar(caminho string) (func(), error) {
 	limite := time.Now().Add(15 * time.Second)
 	for {
-		f, err := os.OpenFile(caminho, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		f, err := os.OpenFile(caminho, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- trava ao lado do livro da rodada
 		if err == nil {
 			fmt.Fprintf(f, "%d\n", os.Getpid())
-			f.Close()
-			return func() { os.Remove(caminho) }, nil
+			if err := f.Close(); err != nil {
+				return nil, err
+			}
+			return func() { _ = os.Remove(caminho) }, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
 		if st, e := os.Stat(caminho); e == nil && time.Since(st.ModTime()) > 2*time.Minute {
-			os.Remove(caminho)
+			_ = os.Remove(caminho) // outro processo pode ter removido antes: tudo bem
 			continue
 		}
 		if time.Now().After(limite) {

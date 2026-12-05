@@ -59,7 +59,7 @@ func Importar(s *nucleo.Sessao, arquivo string, o Opcoes) (Resumo, error) {
 	if !ok {
 		return Resumo{}, fmt.Errorf("formato %q desconhecido (junit, trx, gotest, playwright)", o.Formato)
 	}
-	b, err := os.ReadFile(arquivo)
+	b, err := os.ReadFile(arquivo) // #nosec G304 -- caminho informado por quem roda a CLI
 	if err != nil {
 		return Resumo{}, err
 	}

@@ -43,7 +43,7 @@ func NovaRodada(pasta string, r Rodada) (*Sessao, error) {
 	if _, err := l.Anexar(evRodada, r); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(pasta, "atual"), []byte(r.ID+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(pasta, "atual"), []byte(r.ID+"\n"), 0o600); err != nil {
 		return nil, err
 	}
 	return montar(pasta, l)
@@ -51,7 +51,7 @@ func NovaRodada(pasta string, r Rodada) (*Sessao, error) {
 
 func Abrir(pasta, id string) (*Sessao, error) {
 	if id == "" {
-		b, err := os.ReadFile(filepath.Join(pasta, "atual"))
+		b, err := os.ReadFile(filepath.Join(pasta, "atual")) // #nosec G304 -- pasta de estado da configuração
 		if err != nil {
 			return nil, ErrSemRodada
 		}

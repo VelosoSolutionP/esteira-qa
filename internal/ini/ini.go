@@ -23,7 +23,7 @@ type Secao struct {
 }
 
 func Ler(caminho string) (*Arquivo, error) {
-	f, err := os.Open(caminho)
+	f, err := os.Open(caminho) // #nosec G304 -- caminho informado por quem roda a CLI
 	if err != nil {
 		return nil, err
 	}

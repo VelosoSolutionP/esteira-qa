@@ -16,7 +16,7 @@ import (
 type Cofre struct{ Raiz string } // Raiz = pasta de estado (.qa)
 
 func (c Cofre) Guardar(origem string) (Evidencia, error) {
-	f, err := os.Open(origem)
+	f, err := os.Open(origem) // #nosec G304 -- arquivo de evidência informado por quem roda a CLI
 	if err != nil {
 		return Evidencia{}, fmt.Errorf("evidência %s: %w", origem, err)
 	}
@@ -42,11 +42,11 @@ func (c Cofre) GuardarBytes(nome string, b []byte) (Evidencia, error) {
 	rel := filepath.ToSlash(filepath.Join("evidencias", hx[:2], hx+ext))
 	dst := filepath.Join(c.Raiz, rel)
 	if _, err := os.Stat(dst); err != nil {
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 			return Evidencia{}, err
 		}
 		tmp := dst + ".tmp"
-		if err := os.WriteFile(tmp, b, 0o444); err != nil {
+		if err := os.WriteFile(tmp, b, 0o400); err != nil {
 			return Evidencia{}, err
 		}
 		if err := os.Rename(tmp, dst); err != nil {
