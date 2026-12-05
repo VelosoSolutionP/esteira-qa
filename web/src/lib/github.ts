@@ -61,9 +61,14 @@ export interface RepoGH {
   avatar: string;
 }
 
+export interface ReceitaInfo { nome: string; pilha: string; ferram: string; dir: string; formato: string; soLinux: boolean }
+
 export interface Esteira {
   repo: string;
   pilhas: string[];
+  receitas: ReceitaInfo[];
+  sistemas: string[];
+  semTestes: boolean;
   jobsZest: string[];
   jobs: string[];
   ci: string;
@@ -111,8 +116,8 @@ async function chamar<T>(metodo: "GET" | "POST", caminho: string, corpo?: unknow
 export const gh = {
   bi: (forcar = false) => chamar<PainelBI>("GET", `/api/bi${forcar ? "?forcar=1" : ""}`),
   repos: () => chamar<RepoGH[]>("GET", "/api/github/repos"),
-  previa: (repo: string) => chamar<Esteira>("POST", "/api/esteira/previa", { repo }),
-  criar: (repo: string) => chamar<{ pr: PR; esteira: Esteira }>("POST", "/api/esteira/criar", { repo }),
+  previa: (repo: string, sistemas: string[]) => chamar<Esteira>("POST", "/api/esteira/previa", { repo, sistemas }),
+  criar: (repo: string, sistemas: string[]) => chamar<{ pr: PR; esteira: Esteira }>("POST", "/api/esteira/criar", { repo, sistemas }),
   proteger: (repo: string) => chamar<{ passos: { acao: string; alvo: string }[] }>("POST", "/api/esteira/proteger", { repo }),
   pr: (repo: string, numero?: number) =>
     chamar<{ pr: PR | null; checks?: Check[] }>("GET", `/api/esteira/pr?repo=${encodeURIComponent(repo)}${numero ? `&numero=${numero}` : ""}`),

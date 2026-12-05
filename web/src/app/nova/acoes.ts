@@ -13,14 +13,17 @@ async function tentar<T>(f: () => Promise<T>): Promise<R<T>> {
   }
 }
 
-export async function previa(repo: string): Promise<R<Esteira>> {
+const SISTEMAS = ["linux", "windows", "macos"];
+const limpar = (s: string[]) => s.filter((x) => SISTEMAS.includes(x));
+
+export async function previa(repo: string, sistemas: string[]): Promise<R<Esteira>> {
   if (!nome.test(repo)) return { ok: false, erro: "repositório inválido" };
-  return tentar(() => gh.previa(repo));
+  return tentar(() => gh.previa(repo, limpar(sistemas)));
 }
 
-export async function criar(repo: string): Promise<R<{ pr: PR; esteira: Esteira }>> {
+export async function criar(repo: string, sistemas: string[]): Promise<R<{ pr: PR; esteira: Esteira }>> {
   if (!nome.test(repo)) return { ok: false, erro: "repositório inválido" };
-  return tentar(() => gh.criar(repo));
+  return tentar(() => gh.criar(repo, limpar(sistemas)));
 }
 
 export async function proteger(repo: string): Promise<R<{ passos: { acao: string; alvo: string }[] }>> {

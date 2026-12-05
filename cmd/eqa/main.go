@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,6 +20,7 @@ import (
 	"github.com/VelosoSolutionP/esteira-qa/internal/bi"
 	"github.com/VelosoSolutionP/esteira-qa/internal/ci"
 	"github.com/VelosoSolutionP/esteira-qa/internal/config"
+	"github.com/VelosoSolutionP/esteira-qa/internal/fabrica"
 	"github.com/VelosoSolutionP/esteira-qa/internal/gancho"
 	"github.com/VelosoSolutionP/esteira-qa/internal/github"
 	"github.com/VelosoSolutionP/esteira-qa/internal/importar"
@@ -73,7 +75,7 @@ Planejar (idempotente: repetir não duplica)
 
 Executar e registrar
   eqa executar --cenario CEN-001 --status passou|falhou|bloqueado|pulado [--evidencia arq]... [--config C] [--notas N]
-  eqa importar trx|junit|gotest|playwright arquivo... [--config C] [--camada C] [--sem-criar]
+  eqa importar trx|junit|gotest|playwright|jest|vitest|rspec|dart|cargo|comando arquivo... [--config C] [--camada C] [--sem-criar]
   eqa api spec.json...                          runner HTTP declarativo
   eqa achado --tipo defeito|risco|duvida|melhoria|ambiente --titulo T [--execucao EXE-001]...
              [--severidade critica|alta|media|baixa --prioridade P1|P2|P3 --just-severidade J --just-prioridade J
@@ -87,6 +89,7 @@ Decidir e publicar
   eqa exportar junit arquivo.xml                para o painel de testes do GitLab/Azure
   eqa enviar --painel URL                       envia a rodada ao painel central (token em EQA_TOKEN)
   eqa servir [--endereco :8160] [--dados pasta] [--zest bin]  API do painel (+ fábrica e BI com GITHUB_TOKEN)
+  eqa esteira gerar [--pasta .] [--sistemas linux,windows] [--zest bin]  imprime a esteira completa (ci.yml) de uma pasta
 
 Claude Code
   eqa gancho pre | parada                       hooks PreToolUse e Stop
@@ -374,7 +377,7 @@ func executar(args []string, in io.Reader, out io.Writer) error {
 		semCriar := fs.Bool("sem-criar", false, "não criar cenários para testes desconhecidos")
 		pos, err := analisar(fs, resto)
 		if err != nil || len(pos) < 2 {
-			return errors.New("use: eqa importar trx|junit|gotest|playwright arquivo...")
+			return errors.New("use: eqa importar trx|junit|gotest|playwright|jest|vitest|rspec|dart|cargo|comando arquivo...")
 		}
 		s, _, err := c.sessao()
 		if err != nil {
@@ -583,6 +586,37 @@ func executar(args []string, in io.Reader, out io.Writer) error {
 			fmt.Fprintf(out, "fábrica e BI ligados (GitHub), gerador do ZEST: %s\n", fab.Zest)
 		}
 		return srv.Escutar(*end)
+
+	case "esteira": // eqa esteira gerar: a fábrica numa pasta local, sem GitHub
+		if len(resto) == 0 || resto[0] != "gerar" {
+			return errors.New("use: eqa esteira gerar [--pasta .] [--sistemas linux,windows] [--zest bin] [--eqa-commit SHA] [--pe-commit SHA]")
+		}
+		pasta := fs.String("pasta", ".", "repositório")
+		sistemas := fs.String("sistemas", "linux,windows", "sistemas dos testes: linux, windows, macos")
+		zest := fs.String("zest", os.Getenv("EQA_ZEST"), "gerador ZEST Pipeline (vazio: sem a base do ZEST)")
+		eqaC := fs.String("eqa-commit", "main", "commit do eqa usado pelo portão")
+		peC := fs.String("pe-commit", "componentes/esteira-promocao", "commit do pe usado pela promoção")
+		if _, err := analisar(fs, resto[1:]); err != nil {
+			return err
+		}
+		abs, err := filepath.Abs(*pasta)
+		if err != nil {
+			return err
+		}
+		e, err := fabrica.MontarPasta(context.Background(), fabrica.Pedido{Repo: filepath.Base(abs), Zest: *zest,
+			EqaCommit: *eqaC, PeCommit: *peC, PeRepo: "VelosoSolutionP/proibido-entrada", Ambientes: []string{"dev", "hml", "main"},
+			Sistemas: strings.Split(*sistemas, ","), PastaTemp: os.TempDir()}, *pasta)
+		if err != nil {
+			return err
+		}
+		for _, r := range e.Receitas {
+			fmt.Fprintf(os.Stderr, "testes: %s → %s\n", r.Nome, r.Formato)
+		}
+		for _, a := range e.Avisos {
+			fmt.Fprintf(os.Stderr, "aviso: %s\n", a)
+		}
+		_, err = io.WriteString(out, e.CI)
+		return err
 
 	case "sondar": // healthcheck sem curl (a imagem distroless não tem shell)
 		pos, err := analisar(fs, resto)

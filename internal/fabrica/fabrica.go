@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -28,40 +30,66 @@ const (
 	acaoArtefato = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
 )
 
-type Pilha string
-
-const (
-	PilhaGo     Pilha = "go"
-	PilhaDotnet Pilha = ".net"
-)
-
 type Pedido struct {
 	Repo      string // dono/nome
 	Tarball   []byte // código da branch padrão
-	Zest      string // binário do zest
+	Zest      string // binário do gerador ZEST (vazio: esteira sem a base do ZEST)
 	EqaCommit string
 	PeCommit  string
 	PeRepo    string
 	Ambientes []string
+	Sistemas  []string // linux, windows
 	PastaTemp string
 }
 
-type Esteira struct {
-	Repo      string   `json:"repo"`
-	Pilhas    []Pilha  `json:"pilhas"`
-	JobsZest  []string `json:"jobsZest"`
-	Jobs      []string `json:"jobs"`
-	CI        string   `json:"ci"`
-	QaIni     string   `json:"qaIni"`
-	TemQaIni  bool     `json:"temQaIni"`
-	Avisos    []string `json:"avisos"`
-	Suportado bool     `json:"suportado"`
-	EqaCommit string   `json:"eqaCommit"`
-	PeCommit  string   `json:"peCommit"`
+type ReceitaInfo struct {
+	Nome    string `json:"nome"`
+	Pilha   string `json:"pilha"`
+	Ferram  string `json:"ferram"`
+	Dir     string `json:"dir"`
+	Formato string `json:"formato"`
+	SoLinux bool   `json:"soLinux"`
 }
 
-// Montar extrai o código, roda o gerador do ZEST e completa a esteira.
+type Esteira struct {
+	Repo      string        `json:"repo"`
+	Pilhas    []string      `json:"pilhas"`
+	Receitas  []ReceitaInfo `json:"receitas"`
+	Sistemas  []string      `json:"sistemas"`
+	JobsZest  []string      `json:"jobsZest"`
+	Jobs      []string      `json:"jobs"`
+	CI        string        `json:"ci"`
+	QaIni     string        `json:"qaIni"`
+	TemQaIni  bool          `json:"temQaIni"`
+	Avisos    []string      `json:"avisos"`
+	SemTestes bool          `json:"semTestes"`
+	Suportado bool          `json:"suportado"` // sempre true: toda stack ganha esteira (sem testes, o portão só avisa)
+	EqaCommit string        `json:"eqaCommit"`
+	PeCommit  string        `json:"peCommit"`
+}
+
+const baseMinima = `name: ci
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+`
+
+// Montar extrai o código, roda o gerador do ZEST (se houver), detecta como cada parte testa e
+// monta a esteira completa.
 func Montar(ctx context.Context, p Pedido) (*Esteira, error) {
+	if len(p.Sistemas) == 0 {
+		p.Sistemas = []string{"linux", "windows"}
+	}
 	dir, err := os.MkdirTemp(p.PastaTemp, "fabrica-*")
 	if err != nil {
 		return nil, err
@@ -71,35 +99,98 @@ func Montar(ctx context.Context, p Pedido) (*Esteira, error) {
 	if err != nil {
 		return nil, fmt.Errorf("extrair código: %w", err)
 	}
-	// listas nunca nulas: o front lê .length direto
-	e := &Esteira{Repo: p.Repo, EqaCommit: p.EqaCommit, PeCommit: p.PeCommit, Pilhas: []Pilha{}, Avisos: []string{}, JobsZest: []string{}, Jobs: []string{}}
-	e.Pilhas = append(e.Pilhas, detectar(arquivos)...)
-	e.TemQaIni = arquivos["qa.ini"]
-	e.Suportado = len(e.Pilhas) > 0
+	return montarPasta(ctx, p, dir, arquivos)
+}
 
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, p.Zest, "pipeline", "-skip", "exemplos,examples,fixtures,testdata,vendor", ".") // #nosec G204 -- binário configurado pelo operador; argumentos fixos
-	cmd.Dir = dir
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("gerador do ZEST: %v: %s", err, strings.TrimSpace(errb.String()))
+// MontarPasta monta a esteira de um repositório já em disco (eqa esteira gerar).
+func MontarPasta(ctx context.Context, p Pedido, dir string) (*Esteira, error) {
+	arquivos := map[string]bool{}
+	err := filepath.WalkDir(dir, func(c string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, c)
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if n := d.Name(); rel != "." && (n == ".git" || n == "node_modules" || n == ".qa") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type().IsRegular() {
+			arquivos[rel] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	base := out.String()
+	return montarPasta(ctx, p, dir, arquivos)
+}
+
+func montarPasta(ctx context.Context, p Pedido, dir string, arquivos map[string]bool) (*Esteira, error) {
+	if len(p.Sistemas) == 0 {
+		p.Sistemas = []string{"linux", "windows"}
+	}
+	raiz, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = raiz.Close() }()
+	lista := make([]string, 0, len(arquivos))
+	for k := range arquivos {
+		lista = append(lista, k)
+	}
+	sort.Strings(lista)
+	ra := repoArqs{raiz: raiz, lista: lista, tem: arquivos}
+
+	// listas nunca nulas: o front lê .length direto
+	e := &Esteira{Repo: p.Repo, EqaCommit: p.EqaCommit, PeCommit: p.PeCommit, Pilhas: []string{}, Receitas: []ReceitaInfo{},
+		Avisos: []string{}, JobsZest: []string{}, Jobs: []string{}, Sistemas: p.Sistemas, Suportado: true}
+	e.TemQaIni = arquivos["qa.ini"]
+	rs := detectarReceitas(ra)
+	vistas := map[string]bool{}
+	for _, r := range rs {
+		e.Receitas = append(e.Receitas, ReceitaInfo{r.Nome(), r.Pilha, r.Ferram, r.Dir, r.Formato, r.SoLinux})
+		if !vistas[r.Pilha] {
+			vistas[r.Pilha] = true
+			e.Pilhas = append(e.Pilhas, r.Pilha)
+		}
+	}
+	e.SemTestes = len(rs) == 0
+
+	base := ""
+	if p.Zest != "" {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, p.Zest, "pipeline", "-skip", "exemplos,examples,fixtures,testdata,vendor", ".") // #nosec G204 -- binário configurado pelo operador; argumentos fixos
+		cmd.Dir = dir
+		var out, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		if err := cmd.Run(); err != nil {
+			e.Avisos = append(e.Avisos, "Gerador do ZEST falhou ("+strings.TrimSpace(errb.String())+"): a esteira sai sem a base de build e segurança.")
+		} else if jobsDe(out.String()) != nil {
+			base = out.String()
+		}
+	} else {
+		e.Avisos = append(e.Avisos, "Gerador do ZEST não configurado no servidor: a esteira sai sem a base de build e segurança.")
+	}
+	if base == "" {
+		base = baseMinima
+		if p.Zest != "" {
+			e.Avisos = append(e.Avisos, "O ZEST não reconheceu a stack deste repositório: a esteira traz testes, promoção e portão de QA, sem os jobs de build e segurança do ZEST.")
+		}
+	}
 	e.JobsZest = append(e.JobsZest, jobsDe(base)...)
-	if len(e.JobsZest) == 0 {
-		return nil, errors.New("o ZEST não gerou nenhum job para este repositório")
-	}
-	if !e.Suportado {
-		e.Avisos = append(e.Avisos, "Portão de QA: ainda importa testes de Go (go test -json) e .NET (TRX). Este repositório não tem nenhum dos dois; o portão ficaria sempre barrado.")
+	if e.SemTestes {
+		e.Avisos = append(e.Avisos, "Nenhum teste automatizado encontrado: o portão de QA vai aprovar com aviso \"sem evidência\" até existir teste. Quando houver, troque ExigirExecucao=nao por sim no qa.ini.")
 	}
 	if arquivos[".github/workflows/ci.yml"] {
 		e.Avisos = append(e.Avisos, "O repositório já tem .github/workflows/ci.yml: o PR substitui esse arquivo (revise o diff antes do merge).")
 	}
-	e.CI = completar(base, e, p)
+	e.CI = completar(base, e, p, rs, ra)
 	e.Jobs = append(e.Jobs, jobsDe(e.CI)...)
-	e.QaIni = qaIni(nomeCurto(p.Repo))
+	e.QaIni = qaIni(nomeCurto(p.Repo), !e.SemTestes)
 	return e, nil
 }
 
@@ -164,26 +255,6 @@ func extrair(tgz []byte, dir string) (map[string]bool, error) {
 	}
 }
 
-func detectar(arqs map[string]bool) []Pilha {
-	var goMod, csproj bool
-	for a := range arqs {
-		switch {
-		case path.Base(a) == "go.mod":
-			goMod = true
-		case strings.HasSuffix(a, ".csproj") || strings.HasSuffix(a, ".sln") || strings.HasSuffix(a, ".slnx"):
-			csproj = true
-		}
-	}
-	var out []Pilha
-	if goMod {
-		out = append(out, PilhaGo)
-	}
-	if csproj {
-		out = append(out, PilhaDotnet)
-	}
-	return out
-}
-
 var reJob = regexp.MustCompile(`(?m)^  ([A-Za-z0-9_-]+):\s*$`)
 
 func jobsDe(yml string) []string {
@@ -200,19 +271,19 @@ func jobsDe(yml string) []string {
 
 var reOn = regexp.MustCompile(`(?ms)^on:\n.*?\n(?:\S)`)
 
-func completar(base string, e *Esteira, p Pedido) string {
+func completar(base string, e *Esteira, p Pedido, rs []Receita, ra repoArqs) string {
 	amb := strings.Join(p.Ambientes, ", ")
 	gatilho := fmt.Sprintf("on:\n  push:\n    branches: [%s]\n  pull_request:\n    branches: [%s]\n  workflow_dispatch:\n\n", amb, amb)
 	if loc := reOn.FindStringIndex(base); loc != nil {
 		base = base[:loc[0]] + gatilho + base[loc[1]-1:]
 	}
-	cab := "# Esteira montada pela Esteira QA (fábrica) para " + e.Repo + ":\n" +
-		"#   base         ZEST Pipeline (Mundo ZEST): build, testes, segurança e imagens\n" +
-		"#   promocao     pe esteira conferir (proibido-entrada): nada pula " + strings.Join(p.Ambientes, " → ") + "\n" +
-		"#   portao-qa    eqa: testes viram evidência e passam pela política do qa.ini\n" +
-		"#   esteira-ok   único check exigido pelas regras das branches\n"
 	var b strings.Builder
-	b.WriteString(cab)
+	b.WriteString("# Esteira montada pela Esteira QA (fábrica) para " + e.Repo + ":\n" +
+		"#   base         ZEST Pipeline (Mundo ZEST): build, segurança e imagens\n" +
+		"#   promocao     pe esteira conferir (proibido-entrada): nada pula " + strings.Join(p.Ambientes, " → ") + "\n" +
+		"#   testes       a suíte de cada stack em " + strings.Join(p.Sistemas, " e ") + "\n" +
+		"#   portao-qa    eqa: os resultados de todos os sistemas viram evidência; falha em um só já conta\n" +
+		"#   esteira-ok   único check exigido pelas regras das branches\n")
 	b.WriteString(strings.TrimRight(base, "\n"))
 	b.WriteString("\n")
 
@@ -247,13 +318,64 @@ func completar(base string, e *Esteira, p Pedido) string {
           "$RUNNER_TEMP/pe/pe" esteira conferir --ambientes %[5]s
 `, acaoCheckout, p.PeRepo, p.PeCommit, acaoDotnet, strings.Join(p.Ambientes, ","))
 
+	runner := map[string]string{"linux": "ubuntu-latest", "windows": "windows-latest", "macos": "macos-latest"}
+	if len(rs) > 0 {
+		b.WriteString(`
+  # A suíte de cada stack em cada sistema. Ninguém decide aqui: falha de teste não derruba o job
+  # (|| true); quem decide é o portão, com todas as execuções na mão.
+  testes:
+    name: Testes (${{ matrix.so }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+`)
+		for _, so := range p.Sistemas {
+			fmt.Fprintf(&b, "          - so: %s\n            runner: %s\n", so, runner[so])
+		}
+		fmt.Fprintf(&b, `    defaults:
+      run:
+        shell: bash
+    env:
+      CI: "true"
+      GOTOOLCHAIN: auto
+    steps:
+      - uses: %s
+        with:
+          persist-credentials: false
+      - name: Pasta de resultados
+        run: |
+          RES="$PWD/_resultados"
+          if command -v cygpath >/dev/null; then RES="$(cygpath -m "$RES")"; fi
+          mkdir -p "$RES" && echo "RES=$RES" >> "$GITHUB_ENV"
+`, acaoCheckout)
+		b.WriteString(preparos(rs, ra))
+		for _, r := range rs {
+			b.WriteString(r.passos)
+		}
+		fmt.Fprintf(&b, `      - uses: %s
+        if: always()
+        with:
+          name: resultados-${{ matrix.so }}
+          path: _resultados
+          if-no-files-found: warn
+          retention-days: 30
+`, acaoArtefato)
+	}
+
 	fmt.Fprintf(&b, `
   # Portão de QA com o eqa fixado por commit (não o código do PR). Barrado = esteira-ok vermelho
   # = merge recusado. O relatório e o registro da rodada ficam no artefato qa-relatorio.
   portao-qa:
     name: Portão de QA (eqa)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+`)
+	if len(rs) > 0 {
+		b.WriteString("    needs: [testes]\n    if: always()\n")
+	}
+	fmt.Fprintf(&b, `    runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       EQA_COMMIT: %[1]s
     steps:
@@ -262,50 +384,58 @@ func completar(base string, e *Esteira, p Pedido) string {
           persist-credentials: false
       - uses: %[3]s
         with:
-          go-version: "1.26"
+          go-version: stable
           cache: false
       - name: Instalar eqa fixado
         run: |
           GOTOOLCHAIN=auto GOBIN="$RUNNER_TEMP/bin" go install "github.com/VelosoSolutionP/esteira-qa/cmd/eqa@$EQA_COMMIT"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 `, p.EqaCommit, acaoCheckout, acaoGo)
-	for _, pl := range e.Pilhas {
-		switch pl {
-		case PilhaGo:
-			b.WriteString(`      - name: Testes Go (go test -json)
-        # quem decide é o portão: falha precisa ser classificada, não só "vermelho"
-        run: |
-          : > "$RUNNER_TEMP/go-test.json"
-          for m in $(git ls-files '*go.mod' | grep -v -E '(^|/)(vendor|testdata|exemplos|examples)/'); do
-            (cd "$(dirname "$m")" && GOTOOLCHAIN=auto go test -json -count=1 ./... >> "$RUNNER_TEMP/go-test.json") || true
-          done
-`)
-		case PilhaDotnet:
-			fmt.Fprintf(&b, `      - uses: %s
+	if len(rs) > 0 {
+		fmt.Fprintf(&b, `      - uses: %s
         with:
-          dotnet-version: 10.0.x
-      - name: Testes .NET (TRX)
-        run: dotnet test --logger trx --results-directory "$RUNNER_TEMP/trx" || true
-`, acaoDotnet)
-		}
+          pattern: resultados-*
+          path: _r
+`, acaoBaixar)
 	}
 	b.WriteString(`      - name: Portão de QA
         run: |
-          eqa rodada nova
-          if [ -f qa/plano.json ]; then eqa plano qa/plano.json; fi
+          set +e
+          eqa rodada nova || exit 2
+          if [ -f qa/plano.json ]; then eqa plano qa/plano.json || exit 2; fi
+          falta=0
+          imp() { fmt=$1; so=$2; shift 2; for f in "$@"; do [ -f "$f" ] || continue; eqa importar "$fmt" "$f" --config "$so" || echo "::warning::não deu para importar $f"; done; }
 `)
-	for _, pl := range e.Pilhas {
-		switch pl {
-		case PilhaGo:
-			b.WriteString("          eqa importar gotest \"$RUNNER_TEMP/go-test.json\" --config linux\n")
-		case PilhaDotnet:
-			b.WriteString("          if ls \"$RUNNER_TEMP\"/trx/*.trx >/dev/null 2>&1; then eqa importar trx \"$RUNNER_TEMP\"/trx/*.trx --config linux; fi\n")
+	if len(rs) > 0 {
+		fmt.Fprintf(&b, "          for so in %s; do\n", strings.Join(p.Sistemas, " "))
+		b.WriteString(`            d="_r/resultados-$so"
+            if [ ! -d "$d" ]; then echo "::error::os testes em $so não rodaram (veja o job Testes ($so))"; falta=1; continue; fi
+`)
+		for _, r := range rs {
+			if r.SoLinux {
+				b.WriteString(`            if [ "$so" = linux ]; then `)
+			} else {
+				b.WriteString("            ")
+			}
+			if strings.Contains(r.glob, "**") || strings.Contains(r.glob, "/") {
+				pasta := strings.SplitN(r.glob, "/", 2)[0]
+				ext := path.Ext(r.glob)
+				fmt.Fprintf(&b, `imp %s "$so" $(find "$d/%s" -name '*%s' 2>/dev/null)`, r.Formato, pasta, ext)
+			} else {
+				fmt.Fprintf(&b, `imp %s "$so" "$d/%s"`, r.Formato, r.glob)
+			}
+			if r.SoLinux {
+				b.WriteString("; fi")
+			}
+			b.WriteString("\n")
 		}
+		b.WriteString("          done\n")
 	}
 	fmt.Fprintf(&b, `          eqa portao --relatorio qa-relatorio
-      - name: Guardar registro da rodada
-        if: always()
-        run: if [ -d qa-relatorio ]; then cp -r .qa qa-relatorio/registro; fi
+          codigo=$?
+          cp -r .qa qa-relatorio/registro 2>/dev/null
+          if [ "$falta" = 1 ] && [ "$codigo" = 0 ]; then codigo=1; fi
+          exit $codigo
       - uses: %s
         if: always()
         with:
@@ -315,6 +445,9 @@ func completar(base string, e *Esteira, p Pedido) string {
 `, acaoArtefato)
 
 	needs := append(append([]string{}, e.JobsZest...), "promocao", "portao-qa")
+	if len(rs) > 0 {
+		needs = append(needs, "testes")
+	}
 	sort.Strings(needs)
 	fmt.Fprintf(&b, `
   # Único check exigido nas branches %[1]s. "skipped" só vale para a promoção fora de PR.
@@ -332,14 +465,18 @@ func completar(base string, e *Esteira, p Pedido) string {
           echo "$RESULTADOS" | python3 -c '
           import json, sys
           ruins = {k: v["result"] for k, v in json.load(sys.stdin).items()
-                   if v["result"] not in ("success",) and not (k == "promocao" and v["result"] == "skipped")}
+                   if v["result"] != "success" and not (k == "promocao" and v["result"] == "skipped")}
           for k, r in ruins.items(): print(f"::error::{k}: {r}")
           sys.exit(1 if ruins else 0)'
 `, amb, strings.Join(needs, ", "))
 	return b.String()
 }
 
-func qaIni(projeto string) string {
+func qaIni(projeto string, exigir bool) string {
+	ex := "sim"
+	if !exigir {
+		ex = "nao\n; ↑ sem testes automatizados ainda: troque para sim quando existirem"
+	}
 	return `; Esteira QA: política do portão de QA deste repositório (o job portao-qa lê este arquivo).
 ; Requisitos, riscos e cenários manuais vão em qa/plano.json (opcional).
 [Projeto]
@@ -352,6 +489,6 @@ MaxDefeitosMedios=-1
 CoberturaMinima=100
 FalhaSemTriagem=barrar
 PermitirNaoExecutados=nao
-ExigirExecucao=sim
+ExigirExecucao=` + ex + `
 `
 }

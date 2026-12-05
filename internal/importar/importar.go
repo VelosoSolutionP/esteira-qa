@@ -35,6 +35,12 @@ var Leitores = map[string]Leitor{
 	"trx":        LerTRX,
 	"gotest":     LerGoTest,
 	"playwright": LerPlaywright,
+	"jest":       LerJest,
+	"vitest":     LerJest,
+	"rspec":      LerRSpec,
+	"dart":       LerDart,
+	"cargo":      LerCargo,
+	"comando":    LerComando,
 }
 
 type Opcoes struct {
@@ -57,7 +63,7 @@ var refCenario = regexp.MustCompile(`\b(CEN-\d{3,})\b`)
 func Importar(s *nucleo.Sessao, arquivo string, o Opcoes) (Resumo, error) {
 	ler, ok := Leitores[o.Formato]
 	if !ok {
-		return Resumo{}, fmt.Errorf("formato %q desconhecido (junit, trx, gotest, playwright)", o.Formato)
+		return Resumo{}, fmt.Errorf("formato %q desconhecido (junit, trx, gotest, playwright, jest, vitest, rspec, dart, cargo, comando)", o.Formato)
 	}
 	b, err := os.ReadFile(arquivo) // #nosec G304 -- caminho informado por quem roda a CLI
 	if err != nil {

@@ -117,18 +117,34 @@ func (f *Fabrica) bi(w http.ResponseWriter, r *http.Request) {
 	responder(w, p)
 }
 
-func lerRepo(w http.ResponseWriter, r *http.Request) (string, bool) {
-	var c struct {
-		Repo string `json:"repo"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&c); err != nil || !nomeRepo.MatchString(c.Repo) {
-		http.Error(w, "repo inválido (use dono/nome)", http.StatusBadRequest)
-		return "", false
-	}
-	return c.Repo, true
+type pedidoEsteira struct {
+	Repo     string   `json:"repo"`
+	Sistemas []string `json:"sistemas"`
 }
 
-func (f *Fabrica) montar(r *http.Request, repo string) (*fabrica.Esteira, github.Repo, error) {
+func lerRepo(w http.ResponseWriter, r *http.Request) (pedidoEsteira, bool) {
+	var c pedidoEsteira
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&c); err != nil || !nomeRepo.MatchString(c.Repo) {
+		http.Error(w, "repo inválido (use dono/nome)", http.StatusBadRequest)
+		return c, false
+	}
+	vistos := map[string]bool{}
+	var sis []string
+	for _, so := range c.Sistemas {
+		if (so == "linux" || so == "windows" || so == "macos") && !vistos[so] {
+			vistos[so] = true
+			sis = append(sis, so)
+		}
+	}
+	if len(sis) == 0 {
+		sis = []string{"linux", "windows"}
+	}
+	c.Sistemas = sis
+	return c, true
+}
+
+func (f *Fabrica) montar(r *http.Request, ped pedidoEsteira) (*fabrica.Esteira, github.Repo, error) {
+	repo := ped.Repo
 	info, err := f.GH.Repo(repo)
 	if err != nil {
 		return nil, info, err
@@ -146,16 +162,16 @@ func (f *Fabrica) montar(r *http.Request, repo string) (*fabrica.Esteira, github
 		return nil, info, err
 	}
 	e, err := fabrica.Montar(r.Context(), fabrica.Pedido{Repo: repo, Tarball: tgz, Zest: f.Zest, EqaCommit: eqa,
-		PeCommit: pe, PeRepo: f.PeRepo, Ambientes: f.Ambientes, PastaTemp: os.TempDir()})
+		PeCommit: pe, PeRepo: f.PeRepo, Ambientes: f.Ambientes, Sistemas: ped.Sistemas, PastaTemp: os.TempDir()})
 	return e, info, err
 }
 
 func (f *Fabrica) previa(w http.ResponseWriter, r *http.Request) {
-	repo, ok := lerRepo(w, r)
+	ped, ok := lerRepo(w, r)
 	if !ok {
 		return
 	}
-	e, _, err := f.montar(r, repo)
+	e, _, err := f.montar(r, ped)
 	if err != nil {
 		falhar(w, err)
 		return
@@ -164,17 +180,14 @@ func (f *Fabrica) previa(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *Fabrica) criar(w http.ResponseWriter, r *http.Request) {
-	repo, ok := lerRepo(w, r)
+	ped, ok := lerRepo(w, r)
 	if !ok {
 		return
 	}
-	e, info, err := f.montar(r, repo)
+	repo := ped.Repo
+	e, info, err := f.montar(r, ped)
 	if err != nil {
 		falhar(w, err)
-		return
-	}
-	if !e.Suportado {
-		http.Error(w, "portão de QA ainda não suporta a stack deste repositório", http.StatusUnprocessableEntity)
 		return
 	}
 	arqs := []github.ArquivoNovo{{Caminho: ".github/workflows/ci.yml", Conteudo: e.CI}}
@@ -186,12 +199,25 @@ func (f *Fabrica) criar(w http.ResponseWriter, r *http.Request) {
 		falhar(w, err)
 		return
 	}
+	var testes strings.Builder
+	for _, x := range e.Receitas {
+		testes.WriteString("- " + x.Nome + "\n")
+	}
+	if testes.Len() == 0 {
+		testes.WriteString("- nenhum teste automatizado encontrado: o portão aprova com aviso até existir teste\n")
+	}
+	base := "base do ZEST Pipeline: build, segurança, imagens"
+	if len(e.JobsZest) == 0 {
+		base = "(o ZEST não gerou base para esta stack)"
+	}
 	corpo := "Esteira montada pela **Esteira QA**:\n\n" +
 		"| Job | O que faz |\n|---|---|\n" +
-		"| " + strings.Join(e.JobsZest, ", ") + " | base do ZEST Pipeline: build, testes, segurança, imagens |\n" +
+		"| " + strings.Join(append(e.JobsZest, "—")[:max(1, len(e.JobsZest))], ", ") + " | " + base + " |\n" +
+		"| `testes` | a suíte de cada stack em " + strings.Join(e.Sistemas, " e ") + " |\n" +
 		"| `promocao` | `pe esteira conferir`: nada pula " + strings.Join(f.Ambientes, " → ") + " |\n" +
-		"| `portao-qa` | `eqa`: testes viram evidência; barra falha sem triagem, defeito alto, cobertura abaixo da política |\n" +
+		"| `portao-qa` | `eqa`: junta os resultados de todos os sistemas; falha em um só já barra |\n" +
 		"| `esteira-ok` | único check exigido nas branches protegidas |\n\n" +
+		"**Testes detectados**\n\n" + testes.String() + "\n" +
 		"Depois do merge, ative a proteção no painel (Esteiras → Proteger): " + strings.Join(f.Ambientes, ", ") +
 		" passam a exigir PR com `esteira-ok` verde.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 	pr, err := f.GH.AbrirPR(repo, branchEsteira, info.BranchPadrao, "Esteira com portão de QA", corpo)
@@ -204,10 +230,11 @@ func (f *Fabrica) criar(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *Fabrica) proteger(w http.ResponseWriter, r *http.Request) {
-	repo, ok := lerRepo(w, r)
+	ped, ok := lerRepo(w, r)
 	if !ok {
 		return
 	}
+	repo := ped.Repo
 	passos, err := fabrica.Proteger(f.GH, repo, f.Ambientes)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")

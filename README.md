@@ -127,6 +127,25 @@ painel:
   ambiente (`pe esteira conferir`, do proibido-entrada), o portão de QA (`eqa`, fixado por commit) e o
   agregador `esteira-ok`. O resultado vira um **PR**; nada muda no repositório até o merge. Depois, **Ativar
   proteção** cria `dev`/`hml` se faltarem e aplica as regras: só entra por PR com `esteira-ok` verde.
+- **Qualquer stack, Linux e Windows**: a fábrica detecta como cada parte do repositório testa e roda tudo
+  numa matriz (Linux, Windows e, se quiser, macOS). O portão junta os resultados dos sistemas: uma falha só no
+  Windows também barra o merge.
+
+  | Stack | Ferramenta | Lido como |
+  |---|---|---|
+  | Go | `go test -json` | gotest |
+  | .NET (C#, F#, VB) | `dotnet test` (VSTest ou Microsoft.Testing.Platform) | TRX |
+  | Node/TypeScript | vitest, jest (inclui CRA), mocha, `node --test`, playwright; outro runner vira `npm test` | jest, junit, playwright, comando |
+  | Python | pytest (pip, poetry, uv) | JUnit |
+  | Java/Kotlin | Maven, Gradle (inclui Android) | JUnit |
+  | PHP | PHPUnit, Pest (Laravel incluso) | JUnit |
+  | Ruby | RSpec; minitest via `rake test` | rspec, comando |
+  | Rust | `cargo test` | cargo |
+  | Dart/Flutter | `dart test`, `flutter test` | dart |
+  | outros | `make test` (Linux) | comando |
+
+  Sem teste nenhum, a esteira sai mesmo assim (build, segurança, promoção, portão) e o portão aprova com aviso
+  "sem evidência" até existir teste. Para ver a esteira de uma pasta sem GitHub: `eqa esteira gerar --pasta .`.
 - **BI**: lê os artefatos `qa-relatorio` (`decisao.json`) e as execuções da CI de cada repositório com
   esteira: aprovação do portão por dia, motivos de bloqueio, testes que mais falham, saúde por repositório.
 

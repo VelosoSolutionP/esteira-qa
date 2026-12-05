@@ -12,6 +12,7 @@ const descJob: Record<string, string> = {
   image: "imagem Docker + Trivy",
   "image-web": "imagem Docker do front + Trivy",
   promocao: "pe esteira conferir: nada pula dev → hml → main",
+  testes: "a suíte de cada stack, em cada sistema",
   "portao-qa": "eqa: testes viram evidência; política do qa.ini",
   "esteira-ok": "único check exigido para o merge",
 };
@@ -27,6 +28,7 @@ export function Fabrica({ repos, inicial }: { repos: RepoGH[]; inicial?: string 
   const [verYml, setVerYml] = useState(false);
   const [pend, iniciar] = useTransition();
   const [acao, setAcao] = useState<string>("");
+  const [sistemas, setSistemas] = useState<string[]>(["linux", "windows"]);
 
   const lista = useMemo(() => {
     const q = busca.trim().toLowerCase();
@@ -34,7 +36,7 @@ export function Fabrica({ repos, inicial }: { repos: RepoGH[]; inicial?: string 
   }, [busca, repos]);
   const repo = repos.find((r) => r.nome === sel);
 
-  const escolher = (nome: string) => {
+  const escolher = (nome: string, sis: string[] = sistemas) => {
     setSel(nome);
     setEst(null);
     setErro(null);
@@ -44,8 +46,10 @@ export function Fabrica({ repos, inicial }: { repos: RepoGH[]; inicial?: string 
     setVerYml(false);
     setAcao("previa");
     iniciar(async () => {
-      const [p, s] = await Promise.all([previa(nome), situacaoPR(nome)]);
-      if (p.ok) setEst({ ...p.dados, pilhas: p.dados.pilhas ?? [], jobsZest: p.dados.jobsZest ?? [], jobs: p.dados.jobs ?? [], avisos: p.dados.avisos ?? [] });
+      const [p, s] = await Promise.all([previa(nome, sis), situacaoPR(nome)]);
+      if (p.ok)
+        setEst({ ...p.dados, pilhas: p.dados.pilhas ?? [], receitas: p.dados.receitas ?? [], sistemas: p.dados.sistemas ?? sis,
+          jobsZest: p.dados.jobsZest ?? [], jobs: p.dados.jobs ?? [], avisos: p.dados.avisos ?? [] });
       else setErro(p.erro);
       if (s.ok && s.dados.pr) {
         setPr(s.dados.pr);
@@ -79,7 +83,7 @@ export function Fabrica({ repos, inicial }: { repos: RepoGH[]; inicial?: string 
     setAcao("criar");
     setErro(null);
     iniciar(async () => {
-      const r = await criar(sel);
+      const r = await criar(sel, sistemas);
       if (!r.ok) return setErro(r.erro);
       setPr(r.dados.pr);
       setChecks([]);
@@ -98,6 +102,13 @@ export function Fabrica({ repos, inicial }: { repos: RepoGH[]; inicial?: string 
   };
 
   const ok = checks.find((c) => c.name === "esteira-ok");
+  const alternarSO = (so: string) => {
+    const novo = sistemas.includes(so) ? sistemas.filter((x) => x !== so) : [...sistemas, so];
+    if (novo.length === 0) return;
+    const ordem = ["linux", "windows", "macos"].filter((x) => novo.includes(x));
+    setSistemas(ordem);
+    if (sel) escolher(sel, ordem);
+  };
 
   return (
     <div className="grid gap-6 lg:grid-cols-[360px_1fr]">
@@ -150,12 +161,20 @@ export function Fabrica({ repos, inicial }: { repos: RepoGH[]; inicial?: string 
                 {repo && (
                   <div className="mt-1 text-xs text-tinta2">
                     branch padrão <span className="font-mono">{repo.padrao}</span> · {repo.linguagem || "—"}
-                    {est && <> · stack detectada: <b className="text-tinta">{est.pilhas.length ? est.pilhas.join(", ") : "nenhuma suportada"}</b></>}
+                    {est && <> · stack detectada: <b className="text-tinta">{est.pilhas.length ? est.pilhas.join(", ") : "sem testes automatizados"}</b></>}
                   </div>
                 )}
               </div>
-              <div className="flex gap-2">
-                <button className="botao-pri" disabled={!est || !est.suportado || pend} onClick={onCriar}>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="inline-flex rounded-xl border border-linha bg-placa2 p-1" role="group" aria-label="Sistemas dos testes">
+                  {[["linux", "Linux"], ["windows", "Windows"], ["macos", "macOS"]].map(([so, rot]) => (
+                    <button key={so} onClick={() => alternarSO(so as string)} disabled={pend} aria-pressed={sistemas.includes(so as string)}
+                      className={`rounded-lg px-3 py-1 text-xs font-semibold transition ${sistemas.includes(so as string) ? "bg-s3/20 text-s3 ring-1 ring-s3/40" : "text-tinta3 hover:text-tinta"}`}>
+                      {sistemas.includes(so as string) ? "✓ " : ""}{rot}
+                    </button>
+                  ))}
+                </div>
+                <button className="botao-pri" disabled={!est || pend} onClick={onCriar}>
                   {pend && acao === "criar" ? "Abrindo PR…" : pr ? "Atualizar PR da esteira" : "Criar esteira (abrir PR)"}
                 </button>
               </div>
@@ -170,6 +189,7 @@ export function Fabrica({ repos, inicial }: { repos: RepoGH[]; inicial?: string 
                   <div key={a} className="mt-4 rounded-xl border border-s4/40 bg-s4/10 p-3 text-xs text-[#e8b04a]">! {a}</div>
                 ))}
                 <Fluxo est={est} checks={checks} />
+                <Suites est={est} />
                 <div className="mt-5 flex flex-wrap items-center gap-3 text-[11px] text-tinta3">
                   <span>eqa <span className="font-mono">{est.eqaCommit.slice(0, 7)}</span></span>
                   <span>pe <span className="font-mono">{est.peCommit.slice(0, 7)}</span></span>
@@ -274,7 +294,7 @@ function Carregando({ texto }: { texto: string }) {
 
 /** Desenho da esteira: base do ZEST + jobs da VelosoSolution, todos convergindo no esteira-ok. */
 function Fluxo({ est, checks }: { est: Esteira; checks: Check[] }) {
-  const nossos = ["promocao", "portao-qa"];
+  const nossos = est.receitas.length ? ["promocao", "testes", "portao-qa"] : ["promocao", "portao-qa"];
   const estado = (job: string) => checks.find((c) => c.name.toLowerCase() === job || c.name.toLowerCase().startsWith(job))?.conclusion;
   const Job = ({ nome, cor }: { nome: string; cor: string }) => {
     const e = estado(nome);
@@ -294,6 +314,7 @@ function Fluxo({ est, checks }: { est: Esteira; checks: Check[] }) {
       <div className="space-y-2">
         <div className="text-[11px] font-semibold uppercase tracking-wider text-tinta3">Base · ZEST Pipeline</div>
         {est.jobsZest.map((j) => <Job key={j} nome={j} cor="#338ced" />)}
+        {est.jobsZest.length === 0 && <div className="rounded-xl border border-dashed border-linha px-3 py-3 text-[11px] text-tinta3">o ZEST não gerou base para esta stack</div>}
       </div>
       <div className="space-y-2">
         <div className="text-[11px] font-semibold uppercase tracking-wider text-tinta3">Esteira · VelosoSolution</div>
@@ -304,6 +325,49 @@ function Fluxo({ est, checks }: { est: Esteira; checks: Check[] }) {
         <div className="font-mono text-sm font-bold">esteira-ok</div>
         <div className="mt-1 text-[11px] text-tinta2">único check exigido · verde = merge liberado</div>
       </div>
+    </div>
+  );
+}
+
+/** O que vai rodar no job testes: cada suíte detectada, em quais sistemas. */
+function Suites({ est }: { est: Esteira }) {
+  const rotSO: Record<string, string> = { linux: "Linux", windows: "Windows", macos: "macOS" };
+  return (
+    <div className="mt-6">
+      <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-tinta3">
+        Testes detectados · {est.sistemas.map((s) => rotSO[s] ?? s).join(" + ")}
+      </div>
+      {est.receitas.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-linha p-4 text-sm text-tinta2">
+          Nenhum teste automatizado encontrado. A esteira sai com build, segurança, promoção e portão; o portão aprova com aviso
+          &quot;sem evidência&quot; até existir teste.
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-xl border border-linha">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-placa2 text-[10px] uppercase tracking-wider text-tinta3">
+              <tr>
+                <th className="px-3 py-2 font-semibold">Stack</th>
+                <th className="px-3 py-2 font-semibold">Ferramenta</th>
+                <th className="px-3 py-2 font-semibold">Pasta</th>
+                <th className="px-3 py-2 font-semibold">Resultado lido como</th>
+                <th className="px-3 py-2 font-semibold">Sistemas</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-linha">
+              {est.receitas.map((r) => (
+                <tr key={r.nome}>
+                  <td className="px-3 py-2 font-semibold text-tinta">{r.pilha}</td>
+                  <td className="px-3 py-2 font-mono text-tinta2">{r.ferram}</td>
+                  <td className="px-3 py-2 font-mono text-tinta3">{r.dir}</td>
+                  <td className="px-3 py-2 text-tinta2">{r.formato}</td>
+                  <td className="px-3 py-2 text-tinta2">{(r.soLinux ? est.sistemas.filter((s) => s === "linux") : est.sistemas).map((s) => rotSO[s] ?? s).join(", ")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
