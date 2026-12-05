@@ -20,6 +20,7 @@ jobs:
     container: golang:1.27
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"   # checkout tem outro dono dentro do contêiner
       - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
       - run: go test -race -count=1 ./...
@@ -42,6 +43,7 @@ jobs:
     container: golang:1.27
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"   # checkout tem outro dono dentro do contêiner
       - run: |
           for alvo in linux/amd64 linux/arm64 windows/amd64 darwin/arm64; do
             GOOS=${alvo%/*} GOARCH=${alvo#*/} CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /dev/null ./cmd/eqa
