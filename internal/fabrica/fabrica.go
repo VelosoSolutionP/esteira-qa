@@ -315,8 +315,16 @@ func completar(base string, e *Esteira, p Pedido, rs []Receita, ra repoArqs) str
         run: |
           rm -rf _pe
           git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
-          "$RUNNER_TEMP/pe/pe" esteira conferir --ambientes %[5]s
-`, acaoCheckout, p.PeRepo, p.PeCommit, acaoDotnet, strings.Join(p.Ambientes, ","))
+          # só os ambientes que já existem (na primeira esteira, dev e hml ainda não foram criados)
+          amb=""
+          for a in %[5]s; do
+            if git show-ref --verify --quiet "refs/remotes/origin/$a"; then amb="$amb,$a"; fi
+          done
+          amb="${amb#,}"
+          if [ -z "$amb" ]; then echo "nenhum ambiente existe ainda: nada a conferir"; exit 0; fi
+          echo "ambientes: $amb"
+          "$RUNNER_TEMP/pe/pe" esteira conferir --ambientes "$amb"
+`, acaoCheckout, p.PeRepo, p.PeCommit, acaoDotnet, strings.Join(p.Ambientes, " "))
 
 	runner := map[string]string{"linux": "ubuntu-latest", "windows": "windows-latest", "macos": "macos-latest"}
 	if len(rs) > 0 {
