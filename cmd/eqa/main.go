@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"github.com/VelosoSolutionP/esteira-qa/internal/api"
+	"github.com/VelosoSolutionP/esteira-qa/internal/bi"
 	"github.com/VelosoSolutionP/esteira-qa/internal/ci"
 	"github.com/VelosoSolutionP/esteira-qa/internal/config"
 	"github.com/VelosoSolutionP/esteira-qa/internal/gancho"
+	"github.com/VelosoSolutionP/esteira-qa/internal/github"
 	"github.com/VelosoSolutionP/esteira-qa/internal/importar"
 	"github.com/VelosoSolutionP/esteira-qa/internal/nucleo"
 	"github.com/VelosoSolutionP/esteira-qa/internal/painel"
@@ -84,7 +86,7 @@ Decidir e publicar
   eqa auditar [--publicado metrics.json]
   eqa exportar junit arquivo.xml                para o painel de testes do GitLab/Azure
   eqa enviar --painel URL                       envia a rodada ao painel central (token em EQA_TOKEN)
-  eqa servir [--endereco :8160] [--dados pasta] API do painel
+  eqa servir [--endereco :8160] [--dados pasta] [--zest bin]  API do painel (+ fábrica e BI com GITHUB_TOKEN)
 
 Claude Code
   eqa gancho pre | parada                       hooks PreToolUse e Stop
@@ -563,6 +565,8 @@ func executar(args []string, in io.Reader, out io.Writer) error {
 	case "servir":
 		end := fs.String("endereco", ":8160", "endereço de escuta")
 		dados := fs.String("dados", "", "pasta com os projetos recebidos (padrão: só a .qa local)")
+		zest := fs.String("zest", os.Getenv("EQA_ZEST"), "binário do gerador ZEST Pipeline (padrão: zest no PATH)")
+		ambientes := fs.String("ambientes", "dev,hml,main", "ambientes da esteira, do mais baixo para o mais alto")
 		if _, err := analisar(fs, resto); err != nil {
 			return err
 		}
@@ -570,7 +574,15 @@ func executar(args []string, in io.Reader, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return painel.Servidor{Dados: *dados, Local: cfg, Token: os.Getenv("EQA_TOKEN")}.Escutar(*end)
+		srv := painel.Servidor{Dados: *dados, Local: cfg, Token: os.Getenv("EQA_TOKEN")}
+		if fab := montarFabrica(*dados, cfg, *zest, *ambientes); fab != nil {
+			if srv.Token == "" {
+				return errors.New("com token do GitHub, o painel exige EQA_TOKEN (as rotas agem no GitHub)")
+			}
+			srv.Fab = fab
+			fmt.Fprintf(out, "fábrica e BI ligados (GitHub), gerador do ZEST: %s\n", fab.Zest)
+		}
+		return srv.Escutar(*end)
 
 	case "sondar": // healthcheck sem curl (a imagem distroless não tem shell)
 		pos, err := analisar(fs, resto)
@@ -680,4 +692,38 @@ func proximos(w io.Writer, e *nucleo.Estado, m nucleo.Metricas) {
 		}
 		fmt.Fprintln(w, "  -", x)
 	}
+}
+
+// montarFabrica liga criar esteira, proteger e BI quando há token do GitHub (GITHUB_TOKEN, GH_TOKEN
+// ou o login do gh). Sem token, o painel segue só com as rodadas enviadas por eqa enviar.
+func montarFabrica(dados string, cfg *config.Config, zest, ambientes string) *painel.Fabrica {
+	tok := os.Getenv("GITHUB_TOKEN")
+	if tok == "" {
+		tok = os.Getenv("GH_TOKEN")
+	}
+	if tok == "" {
+		if b, err := exec.Command("gh", "auth", "token").Output(); err == nil {
+			tok = strings.TrimSpace(string(b))
+		}
+	}
+	if tok == "" {
+		return nil
+	}
+	if zest == "" {
+		zest, _ = exec.LookPath("zest")
+	}
+	pasta := filepath.Join(cfg.PastaEstado, "painel")
+	if dados != "" {
+		pasta = filepath.Join(dados, ".painel")
+	}
+	gh := github.Novo(tok)
+	f := &painel.Fabrica{GH: gh, Zest: zest, Pasta: pasta, EqaRepo: "VelosoSolutionP/esteira-qa",
+		PeRepo: "VelosoSolutionP/proibido-entrada", PeRef: "componentes/esteira-promocao"}
+	for _, a := range strings.Split(ambientes, ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			f.Ambientes = append(f.Ambientes, a)
+		}
+	}
+	f.Coletor = &bi.Coletor{GH: gh, Pasta: filepath.Join(pasta, "bi"), Extras: f.Registradas}
+	return f
 }

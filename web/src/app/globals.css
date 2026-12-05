@@ -1,14 +1,43 @@
 @import "tailwindcss";
 
+/* Painel sempre escuro (BI): as páginas antigas usam dark: e passam a valer sempre. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
-  --color-ok: #1a7f37;
-  --color-ko: #cf222e;
-  --color-bl: #9a6700;
-  --color-sk: #6e7781;
+  --color-ok: #0aac23;
+  --color-ko: #dc3c3d;
+  --color-bl: #d28e05;
+  --color-sk: #5b6375;
+  /* séries dos gráficos (validadas no fundo #11141b: CVD e contraste) */
+  --color-s1: #338ced;
+  --color-s2: #e76624;
+  --color-s3: #00a888;
+  --color-s4: #d28e05;
+  --color-fundo: #080a0f;
+  --color-placa: #11141b;
+  --color-placa2: #161a23;
+  --color-linha: #232836;
+  --color-tinta: #e8eaf0;
+  --color-tinta2: #8b93a7;
+  --color-tinta3: #5b6375;
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  --font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Consolas, monospace;
 }
 
-:root { color-scheme: light dark; }
-body { @apply bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100; }
-.cartao { @apply rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900; }
+:root { color-scheme: dark; }
+body {
+  @apply bg-fundo text-tinta antialiased;
+  background-image:
+    radial-gradient(1200px 500px at 85% -10%, rgb(51 140 237 / 0.10), transparent 60%),
+    radial-gradient(900px 420px at -10% 10%, rgb(0 168 136 / 0.07), transparent 60%);
+  background-attachment: fixed;
+}
+.cartao { @apply rounded-2xl border border-linha bg-placa/90 backdrop-blur; }
+.cartao-titulo { @apply text-[11px] font-semibold uppercase tracking-[0.14em] text-tinta2; }
+.num { font-variant-numeric: tabular-nums; }
+.brilho { background: linear-gradient(90deg, #338ced, #00a888); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.botao-pri { @apply inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 bg-s1 text-white hover:bg-[#4c9cf0] shadow-[0_0_0_1px_rgb(255_255_255/0.08),0_8px_24px_-8px_rgb(51_140_237/0.6)]; }
+.botao-sec { @apply inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 border border-linha bg-placa2 text-tinta hover:border-tinta3; }
+::selection { background: rgb(51 140 237 / 0.35); }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb { background: #232836; border-radius: 10px; border: 2px solid #080a0f; }

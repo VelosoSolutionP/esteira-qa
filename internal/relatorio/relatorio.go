@@ -73,6 +73,11 @@ func Gerar(s *nucleo.Sessao, d portao.Decisao, saida string) error {
 	if err := os.WriteFile(filepath.Join(saida, "metrics.json"), mj, 0o600); err != nil {
 		return err
 	}
+	// decisao.json: o que o painel de BI lê dos artefatos da CI (decisão + métricas, uma fonte só)
+	dj, _ := json.MarshalIndent(d, "", "  ")
+	if err := os.WriteFile(filepath.Join(saida, "decisao.json"), dj, 0o600); err != nil {
+		return err
+	}
 	if err := os.WriteFile(filepath.Join(saida, "resumo.md"), []byte(ci.Markdown(d)), 0o600); err != nil {
 		return err
 	}

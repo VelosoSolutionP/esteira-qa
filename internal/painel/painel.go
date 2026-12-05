@@ -40,6 +40,7 @@ type Servidor struct {
 	Dados string         // pasta central: <Dados>/<projeto>/{rodadas,evidencias}
 	Local *config.Config // sem Dados: serve só a .qa do diretório atual
 	Token string         // se vazio: leitura aberta e recebimento desligado
+	Fab   *Fabrica       // opcional: criar esteira, proteger branches e BI (exige token do GitHub)
 }
 
 func (s Servidor) projetos() map[string]string {
@@ -65,6 +66,9 @@ func (s Servidor) Rotas() http.Handler {
 	m.HandleFunc("GET /api/projetos/{p}/rodadas/{id}", s.autenticado(s.detalhar))
 	m.HandleFunc("GET /api/projetos/{p}/evidencias/{xx}/{arq}", s.autenticado(s.evidencia))
 	m.HandleFunc("POST /api/projetos/{p}/rodadas", s.receber)
+	if s.Fab != nil {
+		s.Fab.rotas(m, s)
+	}
 	return cabecalhos(m)
 }
 

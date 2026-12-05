@@ -12,7 +12,7 @@ export default async function Projeto({ params }: { params: Promise<{ projeto: s
   return (
     <>
       <div className="mb-1 text-xs text-zinc-500">
-        <Link href="/">Projetos</Link> /
+        <Link href="/rodadas">Rodadas enviadas</Link> /
       </div>
       <h1 className="mb-6 text-xl font-semibold">{nome}</h1>
 

@@ -117,6 +117,26 @@ Next.
 Não usa Redis nem banco: o registro em disco já é a fonte da verdade. Veja
 [`docs/arquitetura.md`](docs/arquitetura.md).
 
+## Fábrica de esteira e BI
+
+Com acesso ao GitHub (login do `gh`, `GITHUB_TOKEN` ou `GH_TOKEN`), o `eqa servir` liga mais duas coisas no
+painel:
+
+- **Nova esteira**: você escolhe o repositório numa lista. A fábrica baixa o código, roda o gerador do
+  ZEST Pipeline (`zest pipeline`, binário em `--zest` ou `EQA_ZEST`) e completa a esteira com a promoção de
+  ambiente (`pe esteira conferir`, do proibido-entrada), o portão de QA (`eqa`, fixado por commit) e o
+  agregador `esteira-ok`. O resultado vira um **PR**; nada muda no repositório até o merge. Depois, **Ativar
+  proteção** cria `dev`/`hml` se faltarem e aplica as regras: só entra por PR com `esteira-ok` verde.
+- **BI**: lê os artefatos `qa-relatorio` (`decisao.json`) e as execuções da CI de cada repositório com
+  esteira: aprovação do portão por dia, motivos de bloqueio, testes que mais falham, saúde por repositório.
+
+```bash
+EQA_TOKEN=$(openssl rand -hex 32) EQA_ZEST=/caminho/zest eqa servir --endereco 127.0.0.1:8160 --dados ./dados
+cd web && EQA_TOKEN=<o mesmo> npm run build && npx next start -p 3160 -H 127.0.0.1
+```
+
+As rotas que agem no GitHub exigem o `EQA_TOKEN` mesmo localmente; o token do GitHub fica só no servidor Go.
+
 ## Com o Claude Code
 
 - Ganchos: [`exemplos/claude/settings.json`](exemplos/claude/settings.json). `eqa gancho pre` nega editar

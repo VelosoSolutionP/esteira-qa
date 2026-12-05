@@ -16,7 +16,7 @@ export default async function Rodada({ params }: { params: Promise<{ projeto: st
   return (
     <>
       <div className="mb-1 text-xs text-zinc-500">
-        <Link href="/">Projetos</Link> / <Link href={`/p/${projeto}`}>{decodeURIComponent(projeto)}</Link> /
+        <Link href="/rodadas">Rodadas enviadas</Link> / <Link href={`/p/${projeto}`}>{decodeURIComponent(projeto)}</Link> /
       </div>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
