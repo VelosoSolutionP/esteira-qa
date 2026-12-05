@@ -1,0 +1,6 @@
+{"suites":[{"title":"login.spec.ts","file":"login.spec.ts","specs":[],"suites":[{"title":"Login","file":"login.spec.ts","specs":[
+ {"title":"conta ativa entra","tests":[
+   {"projectName":"chromium","status":"expected","results":[{"status":"passed","duration":900,"attachments":[]}]},
+   {"projectName":"firefox","status":"unexpected","results":[{"status":"failed","duration":1200,"error":{"message":"\u001b[31mExpected\u001b[39m visible"},"attachments":[]}]},
+   {"projectName":"webkit","status":"flaky","results":[{"status":"failed","duration":1},{"status":"passed","duration":2}]}
+ ]}]}]}]}

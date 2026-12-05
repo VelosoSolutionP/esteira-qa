@@ -1,0 +1,20 @@
+{
+  "requisitos": [
+    { "ref": "R1", "texto": "PR para main só é aceito vindo de hml", "origem": "esteira.yml" },
+    { "ref": "R2", "texto": "Um hotfix aplicado em main precisa voltar para hml e dev", "ausencia": true },
+    { "ref": "R3", "texto": "O merge em main só é liberado pelo time devops" }
+  ],
+  "riscos": [
+    { "ref": "K1", "texto": "Código não homologado chega à produção", "impacto": "alto", "probabilidade": "media", "requisitos": ["R1"] },
+    { "ref": "K2", "texto": "Correção some na próxima promoção (regressão de hotfix)", "impacto": "alto", "probabilidade": "alta", "requisitos": ["R2"] }
+  ],
+  "cenarios": [
+    { "titulo": "feat direto para main é barrado", "tipo": "negativo", "camada": "unidade", "requisitos": ["R1"], "riscos": ["K1"],
+      "chave": "ProibidoEntrada.Tests.EsteiraTests::Feature_com_trabalho_nao_promovido_nao_pula_ambiente" },
+    { "titulo": "hotfix sem retorno para dev é barrado", "tipo": "regressao", "camada": "unidade", "requisitos": ["R2"], "riscos": ["K2"],
+      "chave": "ProibidoEntrada.Tests.EsteiraTests::Hotfix_entra_e_quem_nao_trouxe_de_volta_e_barrado_ate_o_retorno" },
+    { "titulo": "merge em main por quem não é devops é recusado", "tipo": "seguranca", "camada": "manual", "requisitos": ["R3"],
+      "passos": ["entrar com uma conta sem o time devops", "abrir PR de hml para main", "tentar o merge"],
+      "esperado": "GitHub recusa o merge (regra aplicada por aplicar-esteira.py)" }
+  ]
+}

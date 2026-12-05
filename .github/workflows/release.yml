@@ -1,0 +1,33 @@
+name: Release
+
+# git tag v0.1.0 && git push origin v0.1.0  → binários + SHA256SUMS na página de release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    container: golang:1.27
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: go test -count=1 ./...
+      - name: Compilar
+        run: |
+          mkdir dist
+          for alvo in linux/amd64 linux/arm64 windows/amd64 darwin/arm64 darwin/amd64; do
+            os=${alvo%/*}; arch=${alvo#*/}; ext=""; [ "$os" = windows ] && ext=".exe"
+            GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath \
+              -ldflags "-s -w -X main.versao=${GITHUB_REF_NAME}" -o "dist/eqa-$os-$arch$ext" ./cmd/eqa
+          done
+          cd dist && sha256sum * > SHA256SUMS
+      - name: Publicar release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apt-get update -qq && apt-get install -y -qq gh >/dev/null
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes

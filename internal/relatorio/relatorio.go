@@ -1,0 +1,90 @@
+// Package relatorio gera, numa pasta só (pronta para virar artefato da CI):
+// index.html autocontido, resumo.md, metrics.json (auditável) e evidencias/ copiadas.
+package relatorio
+
+import (
+	"embed"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/VelosoSolutionP/esteira-qa/internal/ci"
+	"github.com/VelosoSolutionP/esteira-qa/internal/nucleo"
+	"github.com/VelosoSolutionP/esteira-qa/internal/portao"
+)
+
+//go:embed modelo.html
+var arquivos embed.FS
+
+var funcoes = template.FuncMap{
+	"veredito": ci.NomeVeredito,
+	"pct": func(p *float64) string {
+		if p == nil {
+			return "—"
+		}
+		return fmt.Sprintf("%.1f%%", *p)
+	},
+	"juntar": func(xs []string) string { return strings.Join(xs, ", ") },
+	"imagem": func(e nucleo.Evidencia) bool { return strings.HasPrefix(e.Tipo, "image/") },
+	"curto": func(s string) string {
+		if len(s) > 12 {
+			return s[:12]
+		}
+		return s
+	},
+	"st": func(s nucleo.Status) string { return string(s) },
+}
+
+type Dados struct {
+	Decisao   portao.Decisao
+	M         nucleo.Metricas
+	E         *nucleo.Estado
+	Execucoes map[string][]nucleo.Execucao
+}
+
+func Gerar(s *nucleo.Sessao, d portao.Decisao, saida string) error {
+	if err := os.MkdirAll(filepath.Join(saida, "evidencias"), 0o755); err != nil {
+		return err
+	}
+	// evidências copiadas para o relatório abrir offline, como artefato da CI
+	for _, x := range s.Estado.Execucoes {
+		for _, ev := range x.Evidencias {
+			dst := filepath.Join(saida, filepath.FromSlash(ev.Caminho))
+			if _, err := os.Stat(dst); err == nil {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(s.Pasta, filepath.FromSlash(ev.Caminho)))
+			if err != nil {
+				continue // a auditoria já acusa
+			}
+			os.MkdirAll(filepath.Dir(dst), 0o755)
+			if err := os.WriteFile(dst, b, 0o644); err != nil {
+				return err
+			}
+		}
+	}
+	mj, _ := json.MarshalIndent(d.Metricas, "", "  ")
+	if err := os.WriteFile(filepath.Join(saida, "metrics.json"), mj, 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(saida, "resumo.md"), []byte(ci.Markdown(d)), 0o644); err != nil {
+		return err
+	}
+	dados := Dados{Decisao: d, M: d.Metricas, E: s.Estado, Execucoes: map[string][]nucleo.Execucao{}}
+	for _, x := range s.Estado.Execucoes {
+		dados.Execucoes[x.CenarioID] = append(dados.Execucoes[x.CenarioID], x)
+	}
+	t, err := template.New("modelo.html").Funcs(funcoes).ParseFS(arquivos, "modelo.html")
+	if err != nil {
+		return err
+	}
+	f, err := os.Create(filepath.Join(saida, "index.html"))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return t.Execute(f, dados)
+}

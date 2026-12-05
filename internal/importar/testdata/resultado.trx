@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="1" name="ci" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <TestSettings name="default"><Deployment runDeploymentRoot="ci_run" /></TestSettings>
+  <Results>
+    <UnitTestResult executionId="e1" testId="t1" testName="Promocao_PulaAmbiente_Barra" duration="00:00:00.1230000" outcome="Passed" />
+    <UnitTestResult executionId="e2" testId="t2" testName="Hotfix_RetornaParaDev [CEN-001]" duration="00:00:01.5000000" outcome="Failed">
+      <Output><ErrorInfo><Message>Esperado 1, obtido 0</Message><StackTrace>at Promocao.cs:42</StackTrace></ErrorInfo></Output>
+      <ResultFiles><ResultFile path="print.png" /></ResultFiles>
+    </UnitTestResult>
+    <UnitTestResult executionId="e3" testId="t3" testName="Ignorado" duration="00:00:00" outcome="NotExecuted" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Promocao_PulaAmbiente_Barra" id="t1"><TestMethod className="ProibidoEntrada.Tests.PromocaoTests" name="Promocao_PulaAmbiente_Barra" /></UnitTest>
+    <UnitTest name="Hotfix_RetornaParaDev" id="t2"><TestMethod className="ProibidoEntrada.Tests.PromocaoTests" name="Hotfix_RetornaParaDev" /></UnitTest>
+    <UnitTest name="Ignorado" id="t3"><TestMethod className="ProibidoEntrada.Tests.Outros" name="Ignorado" /></UnitTest>
+  </TestDefinitions>
+</TestRun>

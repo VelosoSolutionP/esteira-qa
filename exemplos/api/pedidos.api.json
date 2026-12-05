@@ -1,0 +1,21 @@
+{
+  "nome": "pedidos",
+  "ambiente": "local",
+  "cabecalhos": { "Authorization": "Bearer {{env.TOKEN_API_TESTE}}" },
+  "passos": [
+    { "nome": "saúde", "caminho": "/saude",
+      "espera": { "status": 200, "json": { "$.status": "ok" }, "tempoMaxMs": 1500 } },
+
+    { "cenario": "criar e ler pedido", "nome": "cria", "metodo": "POST", "caminho": "/pedidos",
+      "json": { "sku": "LIVRO-001", "quantidade": 2 },
+      "espera": { "status": 201, "tipo": { "$.id": "string" }, "json": { "$.total": 50 }, "ausente": ["$.cliente.senha"] },
+      "captura": { "pedidoId": "$.id" } },
+    { "cenario": "criar e ler pedido", "nome": "lê", "caminho": "/pedidos/{{pedidoId}}",
+      "espera": { "json": { "$.quantidade": 2 }, "cabecalho": { "content-type": "~application/json" } } },
+
+    { "cenario": "quantidade inválida é recusada", "nome": "zero", "metodo": "POST", "caminho": "/pedidos",
+      "json": { "sku": "LIVRO-001", "quantidade": 0 }, "espera": { "status": 422 } },
+    { "cenario": "quantidade inválida é recusada", "nome": "negativa", "metodo": "POST", "caminho": "/pedidos",
+      "json": { "sku": "LIVRO-001", "quantidade": -3 }, "espera": { "status": 422, "naoContem": ["Exception", "stack"] } }
+  ]
+}

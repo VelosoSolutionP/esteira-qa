@@ -1,0 +1,22 @@
+# Trecho para .gitlab-ci.yml. O formato "gitlab" é detectado sozinho (seção recolhível no log).
+portao-qa:
+  stage: test
+  image: mcr.microsoft.com/dotnet/sdk:10.0
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    EQA_VERSAO: v0.1.0
+  script:
+    - curl -fsSLo /usr/local/bin/eqa "https://github.com/VelosoSolutionP/esteira-qa/releases/download/$EQA_VERSAO/eqa-linux-amd64" && chmod +x /usr/local/bin/eqa
+    - dotnet run --project tests/ProibidoEntrada.Tests -c Release -- -noAutoReporters -result-trx TestResults/testes.trx || true
+    - eqa rodada nova
+    - eqa importar trx TestResults/*.trx --config linux-x64
+    - eqa exportar junit qa-junit.xml          # aba "Tests" do MR
+    - eqa portao --relatorio qa-relatorio
+  after_script:
+    - '[ -n "$EQA_PAINEL" ] && eqa enviar || true'
+  artifacts:
+    when: always
+    paths: [qa-relatorio]
+    reports:
+      junit: qa-junit.xml

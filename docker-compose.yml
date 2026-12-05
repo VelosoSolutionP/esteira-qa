@@ -1,0 +1,38 @@
+# Painel central da Esteira QA: a CI manda as rodadas com "eqa enviar", o painel mostra o histórico.
+# .env (não versionar): EQA_TOKEN=<segredo longo e aleatório>
+# Não precisa de Redis nem banco: o registro encadeado em disco já é a fonte da verdade.
+services:
+  eqa:
+    build: .
+    restart: unless-stopped
+    environment:
+      EQA_TOKEN: ${EQA_TOKEN:?defina EQA_TOKEN no .env}
+    volumes:
+      - eqa-dados:/dados
+    ports:
+      - "127.0.0.1:8160:8160"   # exponha por um proxy com TLS se a CI estiver fora desta máquina
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/eqa", "sondar", "http://127.0.0.1:8160/saude"]
+      interval: 30s
+
+  web:
+    build: ./web
+    restart: unless-stopped
+    environment:
+      EQA_API_URL: http://eqa:8160
+      EQA_TOKEN: ${EQA_TOKEN}
+    ports:
+      - "127.0.0.1:3160:3000"
+    depends_on: [eqa]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+
+volumes:
+  eqa-dados:

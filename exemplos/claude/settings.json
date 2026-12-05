@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Edit|Write|MultiEdit|NotebookEdit|Read|Bash|WebFetch",
+        "hooks": [{ "type": "command", "command": "eqa gancho pre", "timeout": 5 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "eqa gancho parada", "timeout": 10 }] }
+    ]
+  }
+}

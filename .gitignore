@@ -1,0 +1,9 @@
+/bin/
+/dist/
+/qa-relatorio/
+/.qa/
+.env
+web/node_modules/
+web/.next/
+web/next-env.d.ts
+web/tsconfig.tsbuildinfo

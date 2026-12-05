@@ -1,0 +1,15 @@
+# Trecho para azure-pipelines.yml. O formato "azure" é detectado sozinho (##vso logissue + task.complete).
+- script: |
+    curl -fsSLo eqa "https://github.com/VelosoSolutionP/esteira-qa/releases/download/v0.1.0/eqa-linux-amd64" && chmod +x eqa
+    dotnet run --project tests/ProibidoEntrada.Tests -c Release -- -noAutoReporters -result-trx TestResults/testes.trx || true
+    ./eqa rodada nova
+    ./eqa importar trx TestResults/*.trx --config linux-x64
+    ./eqa exportar junit qa-junit.xml
+    ./eqa portao --relatorio qa-relatorio
+  displayName: Portão de qualidade
+- task: PublishTestResults@2
+  condition: always()
+  inputs: { testResultsFormat: JUnit, testResultsFiles: qa-junit.xml }
+- publish: qa-relatorio
+  condition: always()
+  artifact: qa-relatorio

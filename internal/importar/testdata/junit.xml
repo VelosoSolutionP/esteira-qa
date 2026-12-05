@@ -1,0 +1,7 @@
+<testsuites>
+  <testsuite name="checkout">
+    <testcase classname="checkout.CupomTest" name="cupom vencido é recusado" time="0.5"/>
+    <testcase classname="checkout.CupomTest" name="frete" time="0.1"><failure message="esperado 0 obtido 15">trace</failure></testcase>
+    <testcase classname="checkout.CupomTest" name="pix" time="0"><skipped message="gateway fora"/></testcase>
+  </testsuite>
+</testsuites>

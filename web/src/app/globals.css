@@ -1,0 +1,14 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ok: #1a7f37;
+  --color-ko: #cf222e;
+  --color-bl: #9a6700;
+  --color-sk: #6e7781;
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+:root { color-scheme: light dark; }
+body { @apply bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100; }
+.cartao { @apply rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900; }

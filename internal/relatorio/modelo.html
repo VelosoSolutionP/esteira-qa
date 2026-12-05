@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Esteira QA · {{.M.Rodada.Titulo}}</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mut:#5b6573;--ln:#e3e6ea;--ok:#1a7f37;--ko:#cf222e;--bl:#9a6700;--sk:#6e7781;--ac:#0969da}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--tx:#e6edf3;--mut:#8b949e;--ln:#30363d;--ok:#3fb950;--ko:#f85149;--bl:#d29922;--sk:#8b949e;--ac:#58a6ff}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--tx)}
+main{max-width:1180px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:22px;margin:0}h2{font-size:16px;margin:32px 0 12px}.mut{color:var(--mut)}
+.top{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.selo{padding:8px 14px;border-radius:8px;font-weight:600;color:#fff}.selo.ok{background:var(--ok)}.selo.ko{background:var(--ko)}
+.grade{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:20px}
+.kpi{background:var(--card);border:1px solid var(--ln);border-radius:10px;padding:14px}.kpi b{display:block;font-size:24px;font-variant-numeric:tabular-nums}
+.kpi span{color:var(--mut);font-size:12px}
+.barra{display:flex;height:10px;border-radius:5px;overflow:hidden;margin-top:14px;background:var(--ln)}
+.barra i{display:block}.passou{background:var(--ok)}.falhou{background:var(--ko)}.bloqueado{background:var(--bl)}.pulado,.nao_executado{background:var(--sk)}
+.leg{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--mut);margin-top:6px}.leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+ul.mot{margin:0;padding-left:18px}ul.mot li{margin:4px 0}.ko-t{color:var(--ko)}.av-t{color:var(--bl)}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--ln);border-radius:10px;overflow:hidden}
+th,td{padding:8px 10px;border-bottom:1px solid var(--ln);text-align:left;vertical-align:top}th{font-size:12px;color:var(--mut);font-weight:600}
+tr:last-child td{border-bottom:0}
+.tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:600;color:#fff}
+.tag.verificado{background:var(--ok)}.tag.falhando{background:var(--ko)}.tag.parcial,.tag.planejado{background:var(--bl)}.tag.sem_cenario{background:var(--sk)}
+details{background:var(--card);border:1px solid var(--ln);border-radius:10px;margin:8px 0}summary{padding:10px 14px;cursor:pointer;display:flex;gap:10px;align-items:center}
+details>div{padding:0 14px 14px}.exe{border-top:1px solid var(--ln);padding-top:10px;margin-top:10px}
+.ev{display:inline-flex;flex-direction:column;margin:6px 8px 0 0;font-size:12px}.ev img{max-width:260px;max-height:170px;border:1px solid var(--ln);border-radius:6px}
+a{color:var(--ac)}code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}
+.filtro{margin:0 0 8px}.filtro button{background:var(--card);border:1px solid var(--ln);color:var(--tx);border-radius:6px;padding:4px 10px;margin-right:6px;cursor:pointer}
+.filtro button.on{border-color:var(--ac);color:var(--ac)}
+footer{margin-top:40px;color:var(--mut);font-size:12px}
+</style>
+</head>
+<body><main>
+<div class="top">
+  <div>
+    <h1>{{.M.Rodada.Titulo}}</h1>
+    <div class="mut">Rodada <code>{{.M.Rodada.ID}}</code>{{with .M.Rodada.Ambiente}} · ambiente {{.}}{{end}}{{with .M.Rodada.Branch}} · branch {{.}}{{end}}{{with .M.Rodada.Commit}} · commit <code>{{curto .}}</code>{{end}}</div>
+  </div>
+  {{if .Decisao.Aprovado}}<div class="selo ok">Portão: aprovado · {{veredito .M.Veredito}}</div>{{else}}<div class="selo ko">Portão: barrado · {{veredito .M.Veredito}}</div>{{end}}
+</div>
+
+<div class="grade">
+  <div class="kpi"><b>{{.M.Totais.Cenarios}}</b><span>cenários</span></div>
+  <div class="kpi"><b>{{pct .M.TaxaAprovacao}}</b><span>aprovação (passou ÷ executados)</span></div>
+  <div class="kpi"><b>{{pct .M.Cobertura}}</b><span>requisitos exercitados</span></div>
+  <div class="kpi"><b>{{index .M.DefeitosAbertos "critica"}} · {{index .M.DefeitosAbertos "alta"}}</b><span>defeitos abertos crítica · alta</span></div>
+  <div class="kpi"><b>{{.M.Totais.Evidencias}}</b><span>evidências com SHA-256</span></div>
+</div>
+{{with .M}}{{if .Totais.Cenarios}}
+<div class="barra">{{range $s, $n := .PorStatus}}{{if $n}}<i class="{{st $s}}" style="flex:{{$n}}" title="{{st $s}}: {{$n}}"></i>{{end}}{{end}}</div>
+<div class="leg">{{range $s, $n := .PorStatus}}<span><i class="{{st $s}}"></i>{{st $s}} {{$n}}</span>{{end}}</div>
+{{end}}{{end}}
+
+{{if or .Decisao.Barreiras .Decisao.Avisos}}
+<h2>Por que o portão decidiu assim</h2>
+<ul class="mot">
+{{range .Decisao.Barreiras}}<li class="ko-t"><b>✘ {{.Mensagem}}</b>{{if .Itens}}<ul>{{range .Itens}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}</li>{{end}}
+{{range .Decisao.Avisos}}<li class="av-t">! {{.Mensagem}}{{if .Itens}}<ul>{{range .Itens}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}</li>{{end}}
+</ul>
+{{end}}
+
+{{if .M.Requisitos}}
+<h2>Rastreabilidade</h2>
+<table><tr><th>Requisito</th><th>Texto</th><th>Cenários</th><th>Situação</th></tr>
+{{range .M.Requisitos}}<tr><td><code>{{.ID}}</code></td><td>{{.Texto}}</td><td>{{juntar .Cenarios}}</td><td><span class="tag {{.Situacao}}">{{.Situacao}}</span></td></tr>{{end}}
+</table>
+{{end}}
+
+{{if .E.Achados}}
+<h2>Achados</h2>
+<table><tr><th>ID</th><th>Tipo</th><th>Título</th><th>Severidade · prioridade</th><th>Esperado × obtido</th><th>Cenários</th></tr>
+{{range .E.Achados}}<tr><td><code>{{.ID}}</code>{{if not .Aberto}}<div class="mut">fechado</div>{{end}}</td><td>{{.Tipo}}{{with .ClasseSeguranca}}<div class="mut">segurança: {{.}}</div>{{end}}</td>
+<td>{{.Titulo}}{{with .Referencia}}<div class="mut">{{.}}</div>{{end}}</td>
+<td>{{if .Severidade}}<b>{{.Severidade}}</b> · <b>{{.Prioridade}}</b><div class="mut">{{.JustSeveridade}}</div><div class="mut">{{.JustPrioridade}}</div>{{else}}—{{end}}</td>
+<td>{{if .Esperado}}<div>esperado: {{.Esperado}}</div><div>obtido: {{.Obtido}}</div>{{else}}—{{end}}</td><td>{{juntar .CenarioIDs}}</td></tr>{{end}}
+</table>
+{{end}}
+
+<h2>Cenários e evidências</h2>
+<div class="filtro"><button class="on" data-f="">todos</button><button data-f="falhou">falhou</button><button data-f="bloqueado">bloqueado</button><button data-f="passou">passou</button><button data-f="nao_executado">não executado</button></div>
+{{$x := .Execucoes}}
+{{range .M.Cenarios}}
+<details data-st="{{st .Status}}"><summary><span class="tag {{st .Status}}">{{st .Status}}</span><code>{{.ID}}</code> {{.Titulo}} <span class="mut">{{.Camada}}{{range $c, $s := .PorConfig}} · {{$c}}: {{st $s}}{{end}}</span></summary>
+<div>
+{{if .Requisitos}}<div class="mut">Requisitos: {{juntar .Requisitos}}</div>{{end}}
+{{if .Achados}}<div class="mut">Achados: {{juntar .Achados}}</div>{{end}}
+{{range index $x .ID}}<div class="exe"><b><code>{{.ID}}</code> {{st .Status}}</b> <span class="mut">{{.Executor}}{{with .Config}} · {{.}}{{end}} · {{.Em}}{{if .DuracaoMs}} · {{.DuracaoMs}} ms{{end}}{{if .Instavel}} · instável{{end}}</span>
+{{with .Notas}}<div>{{.}}</div>{{end}}
+<div>{{range .Evidencias}}<a class="ev" href="{{.Caminho}}" target="_blank">{{if imagem .}}<img src="{{.Caminho}}" alt="{{.Nome}}" loading="lazy">{{end}}<span>{{.Nome}}</span><code class="mut">sha256 {{curto .SHA256}}…</code></a>{{end}}</div>
+</div>{{end}}
+</div></details>
+{{end}}
+
+<footer>Gerado pela Esteira QA a partir do registro encadeado · cabeça <code>{{.M.Cabeca}}</code>. Confira com <code>eqa auditar --publicado metrics.json</code>.</footer>
+</main>
+<script>
+document.querySelectorAll('.filtro button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.filtro button').forEach(x=>x.classList.toggle('on',x===b));
+  document.querySelectorAll('details[data-st]').forEach(d=>d.style.display=!b.dataset.f||d.dataset.st===b.dataset.f?'':'none');
+});
+</script>
+</body></html>
