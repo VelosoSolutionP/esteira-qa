@@ -1,0 +1,32 @@
+{
+  "requisitos": [
+    { "ref": "R1", "texto": "Alterar ou remover um evento do registro é detectado pela auditoria", "ausencia": true },
+    { "ref": "R2", "texto": "passou/falhou só com evidência; bloqueado/pulado só com motivo" },
+    { "ref": "R3", "texto": "Defeito exige falha comprovada e severidade e prioridade justificadas" },
+    { "ref": "R4", "texto": "Uma falha em uma configuração não é escondida por aprovação em outra" },
+    { "ref": "R5", "texto": "Runner de API não fala com ambiente não declarado nem escreve onde não pode" },
+    { "ref": "R6", "texto": "Painel recusa rodada adulterada e leitura sem token" }
+  ],
+  "riscos": [
+    { "ref": "K1", "texto": "Resultado de QA forjado chega ao merge", "impacto": "alto", "probabilidade": "media", "requisitos": ["R1", "R2", "R6"] },
+    { "ref": "K2", "texto": "Teste de API atinge produção ou apaga dados", "impacto": "alto", "probabilidade": "baixa", "requisitos": ["R5"] }
+  ],
+  "cenarios": [
+    { "titulo": "edição de evento é detectada", "tipo": "seguranca", "camada": "unidade", "requisitos": ["R1"], "riscos": ["K1"],
+      "chave": "github.com/VelosoSolutionP/esteira-qa/internal/registro::TestCorrenteDetectaAlteracao" },
+    { "titulo": "remoção de evento é detectada", "tipo": "seguranca", "camada": "unidade", "requisitos": ["R1"], "riscos": ["K1"],
+      "chave": "github.com/VelosoSolutionP/esteira-qa/internal/registro::TestCorrenteDetectaRemocao" },
+    { "titulo": "política de evidência", "tipo": "negativo", "camada": "unidade", "requisitos": ["R2"], "riscos": ["K1"],
+      "chave": "github.com/VelosoSolutionP/esteira-qa/internal/nucleo::TestPoliticaDeEvidencia" },
+    { "titulo": "defeito exige falha comprovada e justificativas", "tipo": "negativo", "camada": "unidade", "requisitos": ["R3"],
+      "chave": "github.com/VelosoSolutionP/esteira-qa/internal/nucleo::TestDefeitoExigeFalhaComprovadaEJustificativas" },
+    { "titulo": "pior configuração vence", "tipo": "borda", "camada": "unidade", "requisitos": ["R4"],
+      "chave": "github.com/VelosoSolutionP/esteira-qa/internal/nucleo::TestMetricasPiorConfiguracaoEVeredito" },
+    { "titulo": "runner recusa escrita e ambiente não declarado", "tipo": "seguranca", "camada": "api", "requisitos": ["R5"], "riscos": ["K2"],
+      "chave": "github.com/VelosoSolutionP/esteira-qa/internal/api::TestRunnerRecusaEscritaEAmbienteNaoDeclarado" },
+    { "titulo": "painel recusa adulterada e sem token", "tipo": "seguranca", "camada": "api", "requisitos": ["R6"], "riscos": ["K1"],
+      "chave": "github.com/VelosoSolutionP/esteira-qa/internal/painel::TestEnviarEServir" },
+    { "titulo": "fluxo completo da esteira pela CLI", "tipo": "e2e", "camada": "unidade", "requisitos": ["R1", "R2", "R3"],
+      "chave": "github.com/VelosoSolutionP/esteira-qa/cmd/eqa::TestFluxoCompletoDaEsteira" }
+  ]
+}

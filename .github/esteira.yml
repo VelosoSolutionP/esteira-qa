@@ -1,0 +1,18 @@
+# Regras da esteira (mesmo formato do proibido-entrada). Mudou aqui? Quem é admin roda
+#   python3 .github/scripts/aplicar-esteira.py VelosoSolutionP/esteira-qa
+#
+# Quem libera o merge em cada ambiente:
+#   todos  = qualquer pessoa com escrita no repositório (sempre por PR com esteira-ok verde)
+#   devops = só o time de DevOps
+liberacao:
+  dev: todos
+  hml: todos
+  main: devops
+
+# Em conta pessoal não existe time: o dono faz os papéis de devops e de exceção (auditada).
+times:
+  devops: devops
+  excecao: diretoria
+
+devops:
+  - VelosoSolutionP

@@ -1,74 +1,211 @@
-name: CI
+# destino: .github/workflows/ci.yml · jobs: go, node-web, security, image, image-web
+# nota: Deploy não gerado: depende do destino (Kubernetes, VM, PaaS). Use environment: protegido com revisores ao criar.
+# Gerado pelo ZEST Pipeline (Mundo ZEST) e completado com a esteira da VelosoSolution:
+#   conferir-promocao  pe esteira conferir (proibido-entrada): nada pula ambiente dev → hml → main
+#   portao-qa          eqa (Esteira QA): testes viram evidência e passam pela política do qa.ini
+#   esteira-ok         único check exigido pelos rulesets (.github/scripts/aplicar-esteira.py)
+# Versões fixadas por SHA/tag; atualize por PR (Dependabot/Renovate), nunca para latest.
+name: ci
 
 on:
-  pull_request:
-    branches: [dev, hml, main]
   push:
     branches: [dev, hml, main]
+  pull_request:
+    branches: [dev, hml, main]
   workflow_dispatch:
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   go:
+    name: Go .
     runs-on: ubuntu-latest
-    container: golang:1.27
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"   # checkout tem outro dono dentro do contêiner
-      - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-      - run: go vet ./...
-      - run: go test -race -count=1 ./...
-      # A própria Esteira QA valida a si mesma: os testes viram evidência e passam pelo portão.
-      - name: Portão de qualidade
-        run: |
-          go build -o /usr/local/bin/eqa ./cmd/eqa
-          go test -json -count=1 ./... > go-test.json || true
-          eqa rodada nova --titulo "CI esteira-qa"
-          eqa importar gotest go-test.json --config linux
-          eqa portao --relatorio qa-relatorio
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: qa-relatorio
-          path: qa-relatorio
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Formatação
+        run: test -z "$(gofmt -l .)"
+      - name: Análise estática
+        run: go vet ./...
+      - name: Testes (race detector)
+        run: go test -race -count=1 ./...
+      - name: Dependências vulneráveis
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+      - name: SAST
+        run: go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 -quiet ./...
+
+  node-web:
+    name: Node web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Dependências
+        run: npm ci
+      - name: Tipos
+        run: npm run typecheck
+      - name: Testes
+        run: npm run test --if-present
+      - name: Build
+        run: npm run build
+      - name: Dependências vulneráveis
+        run: npm audit --omit=dev --audit-level=high
+
+  security:
+    name: Segurança do repositório
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Segredos, IaC e dependências (Trivy)
+        run: docker run --rm -v "$PWD:/src:ro" aquasec/trivy:0.76.2 fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1 --skip-dirs /src/exemplos /src
+
+  image:
+    name: Imagem Dockerfile
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build da imagem
+        run: docker build -t zest-ci/img:${{ github.sha }} -f Dockerfile .
+      - name: Scan da imagem (Trivy)
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro aquasec/trivy:0.76.2 image --severity HIGH,CRITICAL --exit-code 1 zest-ci/img:${{ github.sha }}
+
+  image-web:
+    name: Imagem web/Dockerfile
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build da imagem
+        run: docker build -t zest-ci/img-web:${{ github.sha }} -f web/Dockerfile web
+      - name: Scan da imagem (Trivy)
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro aquasec/trivy:0.76.2 image --severity HIGH,CRITICAL --exit-code 1 zest-ci/img-web:${{ github.sha }}
 
   binarios:
+    name: Binários (Linux, Windows, macOS)
     runs-on: ubuntu-latest
-    container: golang:1.27
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"   # checkout tem outro dono dentro do contêiner
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - run: |
           for alvo in linux/amd64 linux/arm64 windows/amd64 darwin/arm64; do
             GOOS=${alvo%/*} GOARCH=${alvo#*/} CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /dev/null ./cmd/eqa
           done
 
-  web:
+  # Componente Esteira do proibido-entrada, fixado por commit. Só confere em PR: nada pula ambiente
+  # e nada entra com histórico divergente (hotfix que não voltou para dev/hml).
+  conferir-promocao:
+    name: Promoção de ambiente (pe)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PE_COMMIT: 6510a014a2f04421abc97db0e1f62d3def5fcdb2 # VelosoSolutionP/proibido-entrada, componentes/esteira-promocao
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci --no-audit --no-fund
-        working-directory: web
-      - run: npm run typecheck
-        working-directory: web
-      - run: npm run build
-        working-directory: web
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: VelosoSolutionP/proibido-entrada
+          ref: ${{ env.PE_COMMIT }}
+          path: _pe
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.x
+      - name: Compilar pe
+        working-directory: _pe
+        run: dotnet build src/ProibidoEntrada.Cli -c Release -o "$RUNNER_TEMP/pe"
+      - name: pe esteira conferir
+        run: |
+          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          "$RUNNER_TEMP/pe/pe" esteira conferir
 
-  imagens:
-    needs: [go, web]
+  # Portão de QA com o eqa fixado por commit (não o código do PR: um PR com bug no próprio
+  # portão não consegue se aprovar). Barrado aqui = esteira-ok vermelho = merge recusado.
+  portao-qa:
+    name: Portão de QA (eqa)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EQA_COMMIT: c00465a9160d3c5e324394db98c0ac7281ea640a
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - run: docker build --pull --tag esteira-qa:${GITHUB_SHA} .
-      - run: docker build --pull --tag esteira-qa-web:${GITHUB_SHA} web
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Instalar eqa fixado
+        run: |
+          GOBIN="$RUNNER_TEMP/bin" go install "github.com/VelosoSolutionP/esteira-qa/cmd/eqa@$EQA_COMMIT"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Testes (go test -json)
+        # quem decide é o portão: falha precisa ser classificada, não só "vermelho"
+        run: go test -json -count=1 ./... > "$RUNNER_TEMP/go-test.json" || true
+      - name: Portão de QA
+        run: |
+          eqa rodada nova
+          eqa plano qa/plano.json
+          eqa importar gotest "$RUNNER_TEMP/go-test.json" --config linux
+          eqa portao --relatorio qa-relatorio
+      - name: Guardar registro da rodada
+        if: always()
+        run: cp -r .qa qa-relatorio/registro 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: qa-relatorio
+          path: qa-relatorio
+          retention-days: 30
+
+  # Único check exigido nas branches dev, hml e main.
+  esteira-ok:
+    name: esteira-ok
+    if: always()
+    needs: [go, node-web, security, image, image-web, binarios, conferir-promocao, portao-qa]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Conferir resultado dos jobs
+        run: |
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "true" ]; then
+            echo "Algum job falhou ou foi pulado." >&2
+            exit 1
+          fi
