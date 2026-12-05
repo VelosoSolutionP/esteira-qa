@@ -71,8 +71,9 @@ func Montar(ctx context.Context, p Pedido) (*Esteira, error) {
 	if err != nil {
 		return nil, fmt.Errorf("extrair código: %w", err)
 	}
-	e := &Esteira{Repo: p.Repo, EqaCommit: p.EqaCommit, PeCommit: p.PeCommit}
-	e.Pilhas = detectar(arquivos)
+	// listas nunca nulas: o front lê .length direto
+	e := &Esteira{Repo: p.Repo, EqaCommit: p.EqaCommit, PeCommit: p.PeCommit, Pilhas: []Pilha{}, Avisos: []string{}, JobsZest: []string{}, Jobs: []string{}}
+	e.Pilhas = append(e.Pilhas, detectar(arquivos)...)
 	e.TemQaIni = arquivos["qa.ini"]
 	e.Suportado = len(e.Pilhas) > 0
 
@@ -86,7 +87,7 @@ func Montar(ctx context.Context, p Pedido) (*Esteira, error) {
 		return nil, fmt.Errorf("gerador do ZEST: %v: %s", err, strings.TrimSpace(errb.String()))
 	}
 	base := out.String()
-	e.JobsZest = jobsDe(base)
+	e.JobsZest = append(e.JobsZest, jobsDe(base)...)
 	if len(e.JobsZest) == 0 {
 		return nil, errors.New("o ZEST não gerou nenhum job para este repositório")
 	}
@@ -97,7 +98,7 @@ func Montar(ctx context.Context, p Pedido) (*Esteira, error) {
 		e.Avisos = append(e.Avisos, "O repositório já tem .github/workflows/ci.yml: o PR substitui esse arquivo (revise o diff antes do merge).")
 	}
 	e.CI = completar(base, e, p)
-	e.Jobs = jobsDe(e.CI)
+	e.Jobs = append(e.Jobs, jobsDe(e.CI)...)
 	e.QaIni = qaIni(nomeCurto(p.Repo))
 	return e, nil
 }

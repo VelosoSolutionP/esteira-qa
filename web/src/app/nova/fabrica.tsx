@@ -45,7 +45,7 @@ export function Fabrica({ repos, inicial }: { repos: RepoGH[]; inicial?: string 
     setAcao("previa");
     iniciar(async () => {
       const [p, s] = await Promise.all([previa(nome), situacaoPR(nome)]);
-      if (p.ok) setEst(p.dados);
+      if (p.ok) setEst({ ...p.dados, pilhas: p.dados.pilhas ?? [], jobsZest: p.dados.jobsZest ?? [], jobs: p.dados.jobs ?? [], avisos: p.dados.avisos ?? [] });
       else setErro(p.erro);
       if (s.ok && s.dados.pr) {
         setPr(s.dados.pr);
@@ -83,6 +83,7 @@ export function Fabrica({ repos, inicial }: { repos: RepoGH[]; inicial?: string 
       if (!r.ok) return setErro(r.erro);
       setPr(r.dados.pr);
       setChecks([]);
+      setPassos(null);
     });
   };
   const onProteger = () => {
@@ -92,7 +93,7 @@ export function Fabrica({ repos, inicial }: { repos: RepoGH[]; inicial?: string 
     iniciar(async () => {
       const r = await proteger(sel);
       if (!r.ok) return setErro(r.erro);
-      setPassos(r.dados.passos);
+      setPassos(r.dados.passos ?? []);
     });
   };
 

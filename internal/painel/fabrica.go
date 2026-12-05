@@ -252,6 +252,9 @@ func (f *Fabrica) pr(w http.ResponseWriter, r *http.Request) {
 		falhar(w, err)
 		return
 	}
+	if cs == nil {
+		cs = []github.Check{}
+	}
 	sort.Slice(cs, func(i, j int) bool { return cs[i].Nome < cs[j].Nome })
 	responder(w, map[string]any{"pr": p, "checks": cs})
 }
