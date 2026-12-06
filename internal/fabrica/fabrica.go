@@ -63,6 +63,7 @@ type Esteira struct {
 	TemQaIni  bool          `json:"temQaIni"`
 	Avisos    []string      `json:"avisos"`
 	SemTestes bool          `json:"semTestes"`
+	Travavel  bool          `json:"travavel"`  // o GitHub deixa travar o merge (público ou plano pago); o painel preenche
 	Suportado bool          `json:"suportado"` // sempre true: toda stack ganha esteira (sem testes, o portão só avisa)
 	EqaCommit string        `json:"eqaCommit"`
 	PeCommit  string        `json:"peCommit"`

@@ -116,3 +116,9 @@ func TestComando(t *testing.T) {
 		t.Error("sem código deveria falhar")
 	}
 }
+
+func TestNomeEscapadoDuasVezes(t *testing.T) {
+	if got := desescapar(`dev diz &quot;libera&quot; &amp; segue`); got != `dev diz "libera" & segue` {
+		t.Fatal(got)
+	}
+}

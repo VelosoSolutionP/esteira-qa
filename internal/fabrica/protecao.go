@@ -1,6 +1,7 @@
 package fabrica
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -78,6 +79,11 @@ func Proteger(gh *github.Cliente, repo string, ambientes []string) ([]Passo, err
 		corpo["name"] = nome
 		id := existentes[nome]
 		if err := gh.GravarRuleset(repo, id, corpo); err != nil {
+			if planoNaoPermite(err) {
+				return passos, fmt.Errorf("%w: %s é privado e o plano gratuito do GitHub não permite regras de branch em repositório privado. "+
+					"A esteira continua rodando e mostrando verde/vermelho em cada PR, mas o GitHub não trava o botão de merge. "+
+					"Para travar: deixe o repositório público, assine o GitHub Pro (conta pessoal) ou mova para uma organização no plano Team", ErrPlano, repo)
+			}
 			return passos, fmt.Errorf("regra %s: %w", nome, err)
 		}
 		if id > 0 {
@@ -87,6 +93,20 @@ func Proteger(gh *github.Cliente, repo string, ambientes []string) ([]Passo, err
 		}
 	}
 	return passos, nil
+}
+
+// ErrPlano: o GitHub recusou as regras por causa do plano da conta (repositório privado no plano gratuito).
+var ErrPlano = errors.New("plano do GitHub não permite travar o merge")
+
+// PodeTravar: o GitHub aceita regras neste repositório? (privado no plano gratuito: não)
+func PodeTravar(gh *github.Cliente, repo string) bool {
+	_, err := gh.Rulesets(repo)
+	return !planoNaoPermite(err)
+}
+
+func planoNaoPermite(err error) bool {
+	var e *github.ErroAPI
+	return errors.As(err, &e) && e.Status == 403 && strings.Contains(strings.ToLower(e.Mensagem), "upgrade to github pro")
 }
 
 func prefixar(p string, xs []string) []string {

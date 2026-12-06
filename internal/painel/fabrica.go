@@ -95,6 +95,7 @@ func (f *Fabrica) repos(w http.ResponseWriter, _ *http.Request) {
 		URL        string `json:"url"`
 		Padrao     string `json:"padrao"`
 		Esteira    bool   `json:"esteira"`
+		Travavel   bool   `json:"travavel"` // dica rápida (público); a prévia confere no GitHub
 		Avatar     string `json:"avatar"`
 	}
 	out := []item{}
@@ -103,7 +104,7 @@ func (f *Fabrica) repos(w http.ResponseWriter, _ *http.Request) {
 			continue
 		}
 		out = append(out, item{r.NomeCompleto, r.Descricao, r.Linguagem, r.Privado, r.Permissoes.Admin, r.Permissoes.Push,
-			r.AtualizadoEm.Format("2006-01-02T15:04:05Z"), r.URL, r.BranchPadrao, criadas[r.NomeCompleto], r.Dono.Avatar})
+			r.AtualizadoEm.Format("2006-01-02T15:04:05Z"), r.URL, r.BranchPadrao, criadas[r.NomeCompleto], !r.Privado, r.Dono.Avatar})
 	}
 	responder(w, out)
 }
@@ -195,6 +196,7 @@ func (f *Fabrica) previa(w http.ResponseWriter, r *http.Request) {
 		falhar(w, err)
 		return
 	}
+	e.Travavel = fabrica.PodeTravar(f.GH, ped.Repo)
 	responder(w, e)
 }
 
@@ -261,6 +263,12 @@ func (f *Fabrica) proteger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	passos, err := fabrica.Proteger(f.GH, repo, f.ambientesDe(info))
+	if errors.Is(err, fabrica.ErrPlano) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusPaymentRequired)
+		_ = json.NewEncoder(w).Encode(map[string]any{"erro": err.Error(), "plano": true, "passos": passos})
+		return
+	}
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusBadGateway)
