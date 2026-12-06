@@ -89,6 +89,7 @@ func (c *Cliente) req(metodo, caminho string, corpo, saida any) error {
 // ---------- repositórios ----------
 
 type Repo struct {
+	ID           int64     `json:"id"`
 	Nome         string    `json:"name"`
 	NomeCompleto string    `json:"full_name"`
 	Privado      bool      `json:"private"`
