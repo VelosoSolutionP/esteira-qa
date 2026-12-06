@@ -20,6 +20,8 @@ type Problema struct {
 	Auto   bool     `json:"auto"`
 	Acao   string   `json:"acao,omitempty"`
 	Passos []string `json:"passos,omitempty"`
+	// PedeVercel: a correção existe, mas falta conectar a Vercel (o painel mostra o campo do token).
+	PedeVercel bool `json:"pedeVercel,omitempty"`
 }
 
 const (

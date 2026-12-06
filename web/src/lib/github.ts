@@ -125,6 +125,7 @@ export interface Problema {
   auto: boolean;
   acao?: string;
   passos?: string[];
+  pedeVercel?: boolean;
 }
 
 export interface Diagnostico {
@@ -143,6 +144,7 @@ export interface Correcao {
 
 export const gh = {
   diagnostico: (repo: string) => chamar<Diagnostico>("GET", `/api/diagnostico?repo=${encodeURIComponent(repo)}`),
+  conectarVercel: (token: string) => chamar<{ conta: string }>("POST", "/api/vercel/conectar", { token }),
   corrigir: (repo: string, id: string) => chamar<Correcao>("POST", "/api/diagnostico/corrigir", { repo, id }),
   bi: (forcar = false) => chamar<PainelBI>("GET", `/api/bi${forcar ? "?forcar=1" : ""}`),
   repos: () => chamar<RepoGH[]>("GET", "/api/github/repos"),

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { gh, type Diagnostico, type RepoGH } from "@/lib/github";
-import { BotaoCorrigir } from "./botao";
+import { BotaoCorrigir, BotaoCorrigirTodos, ConectarVercel } from "./botao";
 
 export const dynamic = "force-dynamic";
 
@@ -56,6 +56,13 @@ export default async function Corrigir({ searchParams }: { searchParams: Promise
         <button className="botao-pri" type="submit">
           Diagnosticar
         </button>
+        <BotaoCorrigirTodos
+          repo={diag?.repo ?? ""}
+          problemas={diag?.problemas.filter((p) => p.auto && p.acao).map(({ id, titulo }) => ({ id, titulo })) ?? []}
+        />
+        {diag && !diag.problemas.some((p) => p.auto) && diag.problemas.some((p) => p.pedeVercel) && (
+          <span className="text-xs text-[#f0b45d]">conecte a Vercel no card abaixo para habilitar</span>
+        )}
         {diag && <span className="text-xs text-tinta3">verificado {new Date(diag.verificado).toLocaleTimeString("pt-BR")}</span>}
       </form>
 
@@ -114,7 +121,7 @@ export default async function Corrigir({ searchParams }: { searchParams: Promise
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <h3 className="text-base font-semibold">{p.titulo}</h3>
                     <span className="rounded-full border border-linha px-2 py-0.5 text-[11px] text-tinta2">
-                      {p.auto ? "corrige sozinho" : "precisa de você"}
+                      {p.auto ? "corrige sozinho" : p.pedeVercel ? "corrige ao conectar a Vercel" : "precisa de você"}
                     </span>
                   </div>
                   <p className="mt-1 text-xs text-tinta3">
@@ -135,6 +142,11 @@ export default async function Corrigir({ searchParams }: { searchParams: Promise
                   {p.auto && p.acao && (
                     <div className="mt-4">
                       <BotaoCorrigir repo={diag!.repo} id={p.id} rotulo={p.acao} />
+                    </div>
+                  )}
+                  {p.pedeVercel && (
+                    <div className="mt-4">
+                      <ConectarVercel />
                     </div>
                   )}
                   {p.passos && p.passos.length > 0 && (

@@ -47,6 +47,7 @@ func (f *Fabrica) rotas(m *http.ServeMux, s Servidor) {
 	m.HandleFunc("GET /api/esteira/pr", s.exigirToken(f.pr))
 	m.HandleFunc("GET /api/diagnostico", s.exigirToken(f.diagnostico))
 	m.HandleFunc("POST /api/diagnostico/corrigir", s.exigirToken(f.corrigir))
+	m.HandleFunc("POST /api/vercel/conectar", s.exigirToken(f.conectarVercel))
 }
 
 // exigirToken: rotas que agem no GitHub nunca ficam abertas, mesmo sem EQA_TOKEN configurado.

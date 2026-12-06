@@ -12,3 +12,13 @@ export async function corrigir(repo: string, id: string): Promise<{ ok: true; da
     return { ok: false, erro: (e as Error).message };
   }
 }
+
+export async function conectarVercel(token: string): Promise<{ ok: true; conta: string } | { ok: false; erro: string }> {
+  const t = token.trim();
+  if (!/^[A-Za-z0-9_-]{16,200}$/.test(t)) return { ok: false, erro: "isso não parece um token da Vercel" };
+  try {
+    return { ok: true, conta: (await gh.conectarVercel(t)).conta };
+  } catch (e) {
+    return { ok: false, erro: (e as Error).message };
+  }
+}

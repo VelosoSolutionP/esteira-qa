@@ -167,11 +167,11 @@ func (f *Fabrica) diagDeploy(repo string, d *resultadoDiag) *diagnostico.Problem
 		if err == nil {
 			p.Trecho = []string{"Deployment was blocked · commit " + res.Ultimo[:7] + " · autor: " + c.Commit.Autor.Nome + " <…" + dominio + "> · conta: " + map[bool]string{true: autor, false: "nenhuma"}[autor != ""]}
 		}
-		if f.Vercel != "" {
+		if f.tokenVercel() != "" {
 			p.Auto, p.Acao = true, "Publicar agora pela sua conta da Vercel"
 			p.Passos = append([]string{"O botão publica este commit pela conta dona do projeto (sem o bloqueio). Os passos abaixo evitam que os próximos voltem a ser bloqueados."}, p.Passos...)
 		} else {
-			p.Passos = append(p.Passos, "Para o botão de publicar aparecer aqui: crie um token em vercel.com/account/tokens e suba o painel com EQA_VERCEL_TOKEN=<token>.")
+			p.PedeVercel = true
 		}
 		return p
 	}
@@ -238,8 +238,8 @@ func (f *Fabrica) aplicar(r *http.Request, d *resultadoDiag, p *diagnostico.Prob
 		return resultadoCorrecao{Mensagem: "PR da esteira atualizado com a versão atual da fábrica.", PR: &pr}, nil
 
 	case p.ID == diagnostico.DeployVercel:
-		if f.Vercel == "" {
-			return resultadoCorrecao{}, errors.New("sem EQA_VERCEL_TOKEN no servidor")
+		if f.tokenVercel() == "" {
+			return resultadoCorrecao{}, errors.New("conecte a Vercel primeiro (campo no card)")
 		}
 		url, err := f.publicarVercel(r.Context(), repo, d)
 		if err != nil {
@@ -413,7 +413,7 @@ func (f *Fabrica) publicarVercel(ctx context.Context, repo string, d *resultadoD
 	if err != nil {
 		return "", err
 	}
-	q.Header.Set("Authorization", "Bearer "+f.Vercel)
+	q.Header.Set("Authorization", "Bearer "+f.tokenVercel())
 	q.Header.Set("Content-Type", "application/json")
 	res, err := http.DefaultClient.Do(q) // #nosec G704 -- destino fixo: API da Vercel
 	if err != nil {
@@ -431,4 +431,67 @@ func (f *Fabrica) publicarVercel(ctx context.Context, repo string, d *resultadoD
 		return "", fmt.Errorf("Vercel %d: %s", res.StatusCode, out.Erro.Mensagem)
 	}
 	return "https://" + out.URL, nil
+}
+
+// ---------- token da Vercel: colado no painel, guardado só no servidor ----------
+
+func (f *Fabrica) arqVercel() string { return filepath.Join(f.Pasta, "vercel.token") }
+
+func (f *Fabrica) tokenVercel() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Vercel == "" {
+		if b, err := os.ReadFile(f.arqVercel()); err == nil {
+			f.Vercel = strings.TrimSpace(string(b))
+		}
+	}
+	return f.Vercel
+}
+
+var reTokenVercel = regexp.MustCompile(`^[A-Za-z0-9_-]{16,200}$`)
+
+// conectarVercel confere o token na própria Vercel antes de guardar (0600, na pasta do painel).
+func (f *Fabrica) conectarVercel(w http.ResponseWriter, r *http.Request) {
+	var c struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&c); err != nil || !reTokenVercel.MatchString(strings.TrimSpace(c.Token)) {
+		http.Error(w, "token inválido", http.StatusBadRequest)
+		return
+	}
+	tok := strings.TrimSpace(c.Token)
+	q, err := http.NewRequestWithContext(r.Context(), "GET", "https://api.vercel.com/v2/user", nil)
+	if err != nil {
+		falhar(w, err)
+		return
+	}
+	q.Header.Set("Authorization", "Bearer "+tok)
+	res, err := http.DefaultClient.Do(q) // #nosec G704 -- destino fixo: API da Vercel
+	if err != nil {
+		falhar(w, err)
+		return
+	}
+	defer func() { _ = res.Body.Close() }()
+	var u struct {
+		User struct {
+			Username string `json:"username"`
+		} `json:"user"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&u)
+	if res.StatusCode != http.StatusOK {
+		falhar(w, errors.New("a Vercel recusou esse token"))
+		return
+	}
+	if err := os.MkdirAll(f.Pasta, 0o700); err != nil {
+		falhar(w, err)
+		return
+	}
+	if err := os.WriteFile(f.arqVercel(), []byte(tok), 0o600); err != nil {
+		falhar(w, err)
+		return
+	}
+	f.mu.Lock()
+	f.Vercel = tok
+	f.mu.Unlock()
+	responder(w, map[string]string{"conta": u.User.Username})
 }
