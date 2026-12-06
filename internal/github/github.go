@@ -211,6 +211,9 @@ func (c *Cliente) CommitarEmBranch(nome, base, branch, mensagem string, arqs []A
 	if err := c.req("POST", "/repos/"+nome+"/git/trees", map[string]any{"base_tree": commitBase.Tree.Sha, "tree": itens}, &arvore); err != nil {
 		return "", err
 	}
+	if arvore.Sha == commitBase.Tree.Sha && base == branch {
+		return baseSha, nil // nada muda: sem commit vazio (que só dispararia a esteira de novo)
+	}
 	var novo struct {
 		Sha string `json:"sha"`
 	}
@@ -269,6 +272,12 @@ func (c *Cliente) PRsDaBranch(nome, branch string) ([]PR, error) {
 	var ps []PR
 	dono := strings.Split(nome, "/")[0]
 	return ps, c.req("GET", "/repos/"+nome+"/pulls?state=all&head="+url.QueryEscape(dono+":"+branch), nil, &ps)
+}
+
+// Merge faz o merge do PR, só se o head ainda for o sha conferido (ninguém empurrou nada no meio).
+func (c *Cliente) Merge(nome string, numero int, sha, titulo string) error {
+	return c.req("PUT", fmt.Sprintf("/repos/%s/pulls/%d/merge", nome, numero),
+		map[string]any{"sha": sha, "merge_method": "merge", "commit_title": titulo}, nil)
 }
 
 func (c *Cliente) PRDetalhe(nome string, numero int) (PR, error) {
@@ -369,6 +378,7 @@ type Execucao struct {
 	AtualizadaEm time.Time `json:"updated_at"`
 	URL          string    `json:"html_url"`
 	Titulo       string    `json:"display_title"`
+	Caminho      string    `json:"path"`
 	PRs          []struct {
 		Numero int `json:"number"`
 	} `json:"pull_requests"`

@@ -39,12 +39,35 @@ export interface ExecucaoCI {
   pr?: number;
 }
 
+export interface Etapa { nome: string; categoria: string; resultado: string; url: string }
+export interface FonteVuln { onde: string; tipo: string; origem: string; criticas: number; altas: number; url: string }
+export interface Saude {
+  repo: string;
+  workflow: boolean;
+  rodando: boolean;
+  branch: string;
+  em: string;
+  url: string;
+  duracaoS: number;
+  verde: boolean;
+  etapas: Etapa[];
+  seguranca: { criticas: number; altas: number; fontes: FonteVuln[]; verificacoes: number; verdes: number; pctVerde: number | null };
+  deploy?: { estado: string; descricao: string; ambiente: string; url: string; bloqueado: boolean; falhos: number; vistos: number };
+  execucoes: number;
+  taxaVerde: number | null;
+  indice: number;
+  risco: "baixo" | "moderado" | "alto" | "critico";
+  penalidades: { area: string; motivo: string; pontos: number }[];
+  qa?: { aprovado: boolean; cenarios: number; aprovacao: number | null; cobertura: number | null; defeitos: number; instaveis: number; semTriagem: number; barreiras: string[]; avisos: string[] };
+}
+
 export interface PainelBI {
   usuario: { login: string; name: string; avatar_url: string };
   repos: { nome: string; url: string; privado: boolean; ultima?: RodadaBI }[];
   rodadas: RodadaBI[];
   execucoes: ExecucaoCI[];
   atualizadoEm: string;
+  saude: Saude[];
   erros?: string[];
 }
 
@@ -131,7 +154,8 @@ export interface Problema {
 export interface Diagnostico {
   repo: string;
   verificado: string;
-  execucoes: { id: number; name: string; head_branch: string; conclusion: string; html_url: string; display_title: string; created_at: string }[];
+  execucoes: { id: number; name: string; head_branch: string; status: string; conclusion: string; html_url: string; display_title: string; created_at: string }[];
+  rodando: number;
   deploy?: { vistos: number; falhos: number; estado: string; descricao: string; url: string; ambiente: string; semSucesso: boolean };
   problemas: Problema[];
 }
@@ -145,6 +169,8 @@ export interface Correcao {
 export const gh = {
   diagnostico: (repo: string) => chamar<Diagnostico>("GET", `/api/diagnostico?repo=${encodeURIComponent(repo)}`),
   conectarVercel: (token: string) => chamar<{ conta: string }>("POST", "/api/vercel/conectar", { token }),
+  corrigirTudo: (repo: string) =>
+    chamar<{ itens: { id: string; titulo: string; ok: boolean; mensagem: string; pr?: PR }[] }>("POST", "/api/diagnostico/corrigir-tudo", { repo }),
   corrigir: (repo: string, id: string) => chamar<Correcao>("POST", "/api/diagnostico/corrigir", { repo, id }),
   bi: (forcar = false) => chamar<PainelBI>("GET", `/api/bi${forcar ? "?forcar=1" : ""}`),
   repos: () => chamar<RepoGH[]>("GET", "/api/github/repos"),

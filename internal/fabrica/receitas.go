@@ -202,6 +202,41 @@ func detectarReceitas(a repoArqs) []Receita {
 		return strings.Contains(c, "Microsoft.NET.Test.Sdk") || strings.Contains(c, "xunit") || strings.Contains(c, "NUnit") ||
 			strings.Contains(c, "MSTest") || strings.Contains(c, "TUnit")
 	})
+	// Testcontainers sobe contêiner Linux: no Windows e no macOS do GitHub não roda. Com algum projeto
+	// assim, cada projeto de teste vira uma suíte, e os de contêiner ficam só no Linux.
+	var projTeste []string
+	comConteiner := map[string]bool{}
+	for _, p := range a.lista {
+		if strings.HasSuffix(p, ".csproj") || strings.HasSuffix(p, ".fsproj") || strings.HasSuffix(p, ".vbproj") {
+			c := a.ler(p)
+			if strings.Contains(c, "Microsoft.NET.Test.Sdk") || strings.Contains(c, "xunit") || strings.Contains(c, "NUnit") ||
+				strings.Contains(c, "MSTest") || strings.Contains(c, "TUnit") {
+				projTeste = append(projTeste, p)
+				if strings.Contains(strings.ToLower(c), "testcontainers") {
+					comConteiner[p] = true
+				}
+			}
+		}
+	}
+	if temTesteNet && len(comConteiner) > 0 {
+		sort.Strings(projTeste)
+		mtp := strings.Contains(a.ler("global.json"), "Microsoft.Testing.Platform")
+		for _, alvo := range projTeste {
+			i := id("trx")
+			cmd := fmt.Sprintf(`dotnet test %q --logger trx --results-directory "$RES/%s" || true`, alvo, i)
+			if mtp {
+				cmd = fmt.Sprintf(`dotnet test --project %q --report-trx --results-directory "$RES/%s" || true`, alvo, i)
+			}
+			so := comConteiner[alvo]
+			ferram := "dotnet test · " + strings.TrimSuffix(path.Base(alvo), path.Ext(alvo))
+			if so {
+				ferram += " (Testcontainers: só Linux)"
+			}
+			rs = append(rs, Receita{Pilha: ".NET", Ferram: ferram, Dir: ".", Formato: "trx", setup: "dotnet", glob: i + "/**/*.trx", SoLinux: so,
+				passos: passo("Testes .NET ("+alvo+")", ".", cmd, so)})
+		}
+		temTesteNet = false
+	}
 	if temTesteNet {
 		mtp := strings.Contains(a.ler("global.json"), "Microsoft.Testing.Platform")
 		for _, alvo := range alvosNet {

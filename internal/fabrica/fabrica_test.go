@@ -186,7 +186,7 @@ func TestAjustaSaidaDoZest(t *testing.T) {
       - run: dotnet build --no-restore -c Release
 `
 	arqs := map[string]bool{"web/package-lock.json": true, "back/Api/Api.csproj": true, "ia/package.json": true}
-	got, notas := ajustarZest(zest, arqs)
+	got, notas := ajustarZest(zest, arqs, nil)
 	if strings.Contains(got, "ia/package-lock.json") || !strings.Contains(got, "web/package-lock.json") {
 		t.Errorf("cache errado:\n%s", got)
 	}
@@ -196,7 +196,64 @@ func TestAjustaSaidaDoZest(t *testing.T) {
 	if len(notas) != 2 {
 		t.Errorf("notas: %v", notas)
 	}
-	if got2, n := ajustarZest(zest, map[string]bool{"App.sln": true, "ia/package-lock.json": true, "web/package-lock.json": true}); got2 != zest || len(n) != 0 {
+	if got2, n := ajustarZest(zest, map[string]bool{"App.sln": true, "ia/package-lock.json": true, "web/package-lock.json": true}, nil); got2 != zest || len(n) != 0 {
 		t.Errorf("com solução e lockfiles não deveria mexer: %v", n)
+	}
+}
+
+func TestContextoDockerDoComposeEDosCopy(t *testing.T) {
+	zest := "  img:\n    steps:\n      - name: Build da imagem\n        run: docker build -t x:1 -f infrastructure/docker/api.Dockerfile infrastructure/docker\n" +
+		"  img2:\n    steps:\n      - name: Build da imagem\n        run: docker build -t y:1 -f deploy/web.Dockerfile deploy\n" +
+		"  img3:\n    steps:\n      - name: Build da imagem\n        run: docker build -t z:1 -f web/Dockerfile web\n"
+	arqs := map[string]bool{"docker-compose.yml": true, "infrastructure/docker/api.Dockerfile": true, "backend/src/A/A.csproj": true,
+		"deploy/web.Dockerfile": true, "site/index.html": true, "web/Dockerfile": true, "web/package.json": true}
+	conteudo := map[string]string{
+		"docker-compose.yml":    "services:\n  api:\n    build:\n      context: .\n      dockerfile: infrastructure/docker/api.Dockerfile\n",
+		"deploy/web.Dockerfile": "FROM nginx:alpine\nCOPY site/ /usr/share/nginx/html\nCOPY --from=build /x /y\n",
+		"web/Dockerfile":        "FROM node:22\nCOPY package.json ./\n",
+	}
+	got, notas := ajustarContextoDocker(zest, arqs, func(a string) string { return conteudo[a] })
+	for _, quer := range []string{"-f infrastructure/docker/api.Dockerfile .\n", "-f deploy/web.Dockerfile .\n", "-f web/Dockerfile web\n"} {
+		if !strings.Contains(got, quer) {
+			t.Errorf("faltou %q em:\n%s", quer, got)
+		}
+	}
+	if len(notas) != 2 {
+		t.Errorf("notas: %v", notas)
+	}
+}
+
+func TestTestcontainersSoNoLinux(t *testing.T) {
+	rs := detectarReceitas(repo(t, map[string]string{
+		"backend/App.sln":                            "",
+		"backend/tests/Unit/Unit.csproj":             `<Project><ItemGroup><PackageReference Include="xunit" /></ItemGroup></Project>`,
+		"backend/tests/Integracao/Integracao.csproj": `<Project><ItemGroup><PackageReference Include="xunit" /><PackageReference Include="Testcontainers.PostgreSql" /></ItemGroup></Project>`,
+	}))
+	if len(rs) != 2 {
+		t.Fatalf("receitas: %+v", rs)
+	}
+	for _, r := range rs {
+		integ := strings.Contains(r.Ferram, "Integracao")
+		if r.SoLinux != integ || (integ && !strings.Contains(r.passos, "runner.os == 'Linux'")) {
+			t.Errorf("%s: SoLinux=%v\n%s", r.Ferram, r.SoLinux, r.passos)
+		}
+	}
+}
+
+func TestPrismaGenerate(t *testing.T) {
+	base := "jobs:\n  node-backend:\n    name: Node backend\n    defaults:\n      run:\n        working-directory: backend\n    steps:\n      - name: Dependências\n        run: npm ci\n      - name: Build\n        run: npm run build\n\n  node-frontend:\n    defaults:\n      run:\n        working-directory: frontend\n    steps:\n      - name: Dependências\n        run: npm ci\n"
+	arqs := map[string]bool{"backend/package.json": true, "backend/prisma/schema.prisma": true, "frontend/package.json": true}
+	ler := func(p string) string {
+		if p == "backend/package.json" {
+			return `{"devDependencies":{"prisma":"^7"}}`
+		}
+		return `{}`
+	}
+	got, notas := prismaGenerate(base, nil, arqs, ler)
+	if strings.Count(got, "npx prisma generate") != 1 || len(notas) != 1 || !strings.Contains(got, "node-frontend:") {
+		t.Fatalf("prisma:\n%s\n%v", got, notas)
+	}
+	if strings.Index(got, "npx prisma generate") > strings.Index(got, "node-frontend") {
+		t.Fatal("entrou no job errado")
 	}
 }

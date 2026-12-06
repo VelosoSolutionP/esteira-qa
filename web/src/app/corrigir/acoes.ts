@@ -22,3 +22,12 @@ export async function conectarVercel(token: string): Promise<{ ok: true; conta: 
     return { ok: false, erro: (e as Error).message };
   }
 }
+
+export async function corrigirTudo(repo: string) {
+  if (!nome.test(repo)) return { ok: false as const, erro: "pedido inválido" };
+  try {
+    return { ok: true as const, itens: (await gh.corrigirTudo(repo)).itens };
+  } catch (e) {
+    return { ok: false as const, erro: (e as Error).message };
+  }
+}
