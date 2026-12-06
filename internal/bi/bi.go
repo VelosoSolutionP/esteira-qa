@@ -71,6 +71,7 @@ type Painel struct {
 	Rodadas      []Rodada       `json:"rodadas"`
 	Execucoes    []ExecucaoCI   `json:"execucoes"`
 	AtualizadoEm time.Time      `json:"atualizadoEm"`
+	Saude        []Saude        `json:"saude"`
 	Erros        []string       `json:"erros,omitempty"`
 }
 
@@ -109,7 +110,7 @@ func (c *Coletor) coletar() (*Painel, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Painel{Usuario: eu, AtualizadoEm: time.Now().UTC(), Rodadas: []Rodada{}, Execucoes: []ExecucaoCI{}, Repos: []Repo{}}
+	p := &Painel{Usuario: eu, AtualizadoEm: time.Now().UTC(), Rodadas: []Rodada{}, Execucoes: []ExecucaoCI{}, Repos: []Repo{}, Saude: []Saude{}}
 	extras := map[string]bool{}
 	if c.Extras != nil {
 		for _, x := range c.Extras() {
@@ -158,7 +159,9 @@ func (c *Coletor) coletar() (*Painel, error) {
 				u := rods[0]
 				rp.Ultima = &u
 			}
+			sd := c.saude(r.NomeCompleto, exs, rp.Ultima)
 			mu.Lock()
+			p.Saude = append(p.Saude, sd)
 			p.Repos = append(p.Repos, rp)
 			p.Rodadas = append(p.Rodadas, rods...)
 			p.Execucoes = append(p.Execucoes, ex...)
@@ -167,6 +170,7 @@ func (c *Coletor) coletar() (*Painel, error) {
 	}
 	wg.Wait()
 	sort.Slice(p.Repos, func(i, j int) bool { return p.Repos[i].Nome < p.Repos[j].Nome })
+	sort.Slice(p.Saude, func(i, j int) bool { return p.Saude[i].Indice < p.Saude[j].Indice })
 	sort.Slice(p.Rodadas, func(i, j int) bool { return p.Rodadas[i].Em.After(p.Rodadas[j].Em) })
 	sort.Slice(p.Execucoes, func(i, j int) bool { return p.Execucoes[i].Em.After(p.Execucoes[j].Em) })
 	sort.Strings(p.Erros)
