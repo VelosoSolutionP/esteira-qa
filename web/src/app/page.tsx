@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { gh, type PainelBI } from "@/lib/github";
 import { PERIODOS, curto, defeitos, duracaoMedia, haQuanto, maisFalham, minutos, motivos, noPeriodo, porDia, taxa, type Periodo } from "@/lib/agregar";
-import { Cartao, Chips, Selo, SeloCI, Tile, Trilha } from "@/components/bi";
+import { Cartao, Chips, Selo, SeloCI, Trilha } from "@/components/bi";
 import { Legenda, LinhasPct, RodadasPorDia, Vazio } from "@/components/graficos";
 import { corSerie } from "@/lib/cores";
+import { AREAS, BarraPerdas, BarraVulns, CATEGORIAS, CRITERIOS_QA, CelulaEtapa, Indice, Medidor, SeloRisco, corIndice } from "@/components/saude";
 
 export const dynamic = "force-dynamic";
 
@@ -24,11 +25,6 @@ export default async function VisaoGeral({ searchParams }: { searchParams: Promi
   const t = taxa(rods);
   const tAntes = taxa(antes);
   const barradas = rods.filter((r) => !r.aprovado).length;
-  const ultimas = bi.repos.map((r) => r.ultima).filter((u) => u != null);
-  const defAbertos = ultimas.reduce((s, u) => s + defeitos(u.defeitosAbertos), 0);
-  const instaveis = ultimas.reduce((s, u) => s + (u.instaveis?.length ?? 0), 0);
-  const aprovCen = ultimas.filter((u) => u.taxaAprovacao != null);
-  const mediaCen = aprovCen.length ? aprovCen.reduce((s, u) => s + (u.taxaAprovacao ?? 0), 0) / aprovCen.length : null;
   const verdes = exs.filter((e) => e.status === "completed" && e.conclusao === "success").length;
   const concluidas = exs.filter((e) => e.status === "completed").length;
 
@@ -55,6 +51,26 @@ export default async function VisaoGeral({ searchParams }: { searchParams: Promi
       ? { texto: `${t - tAntes >= 0 ? "▲" : "▼"} ${Math.abs(t - tAntes).toFixed(0)} p.p.`, bom: t - tAntes === 0 ? null : t > tAntes }
       : null;
 
+  // ---- saúde das esteiras (a esteira inteira, não só o portão) ----
+  const sd = bi.saude ?? [];
+  const comEsteira = sd.filter((x) => x.workflow);
+  const indiceMedio = sd.length ? Math.round(sd.reduce((t, x) => t + x.indice, 0) / sd.length) : null;
+  const porRisco = (["critico", "alto", "moderado", "baixo"] as const).map((r) => ({ r, n: sd.filter((x) => x.risco === r).length }));
+  const verdesAgora = comEsteira.filter((x) => x.verde).length;
+  const rodandoAgora = comEsteira.filter((x) => x.rodando).length;
+  const segVer = sd.reduce((t, x) => t + x.seguranca.verificacoes, 0);
+  const segOk = sd.reduce((t, x) => t + x.seguranca.verdes, 0);
+  const vC = sd.reduce((t, x) => t + x.seguranca.criticas, 0);
+  const vH = sd.reduce((t, x) => t + x.seguranca.altas, 0);
+  const comDeploy = sd.filter((x) => x.deploy);
+  const deployRuim = comDeploy.filter((x) => x.deploy && (x.deploy.estado === "failure" || x.deploy.estado === "error"));
+  const cenTot = sd.reduce((t, x) => t + (x.qa?.cenarios ?? 0), 0);
+  const cenOk = sd.reduce((t, x) => t + (x.qa?.aprovacao != null ? (x.qa.aprovacao * x.qa.cenarios) / 100 : 0), 0);
+  const escalaPerda = Math.max(1, ...sd.map((x) => x.penalidades.reduce((t, p) => t + p.pontos, 0)));
+  const escalaVuln = Math.max(1, ...sd.map((x) => x.seguranca.criticas + x.seguranca.altas));
+  const fontes = sd.flatMap((x) => x.seguranca.fontes.map((f) => ({ ...f, repo: x.repo }))).sort((a, b) => b.criticas - a.criticas || b.altas - a.altas);
+  const comQA = sd.filter((x) => x.qa);
+
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
@@ -64,7 +80,7 @@ export default async function VisaoGeral({ searchParams }: { searchParams: Promi
             <Link href={`/?p=${per}&forcar=1`} className="text-s1 hover:underline">atualizar agora</Link>
           </div>
           <h1 className="mt-1 text-3xl font-semibold tracking-tight">
-            Qualidade da <span className="brilho">esteira</span>
+            Saúde das <span className="brilho">esteiras</span>
           </h1>
         </div>
         <div className="flex items-center gap-3">
@@ -81,15 +97,227 @@ export default async function VisaoGeral({ searchParams }: { searchParams: Promi
         </div>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-        <Tile destaque rotulo="Portão aprovado" valor={t == null ? "—" : `${t.toFixed(0)}%`} delta={delta}
-          sub={<span>{rods.length - barradas} de {rods.length} rodadas</span>} />
-        <Tile rotulo="Rodadas barradas" valor={barradas} sub={<span>merge travado pelo QA</span>} />
-        <Tile rotulo="Cenários aprovados" valor={mediaCen == null ? "—" : `${mediaCen.toFixed(1)}%`} sub={<span>última rodada, média</span>} />
-        <Tile rotulo="Defeitos abertos" valor={defAbertos} sub={<span>{instaveis} teste(s) instável(is)</span>} />
-        <Tile rotulo="Esteira verde" valor={concluidas ? `${Math.round((100 * verdes) / concluidas)}%` : "—"}
-          sub={<span>{concluidas} execuções · média {minutos(duracaoMedia(exs))}</span>} />
-      </div>
+      {sd.length > 0 && (
+        <>
+          <div className="grid gap-4 xl:grid-cols-[1.2fr_2fr]">
+            <section className="cartao relative overflow-hidden p-6 ring-1 ring-s1/30">
+              <div className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-s1/15 blur-3xl" />
+              <div className="cartao-titulo">Índice de saúde · média das esteiras</div>
+              <div className="mt-3 flex items-end gap-3">
+                <span className="num text-6xl font-semibold leading-none tracking-tight" style={{ color: corIndice(indiceMedio ?? 0) }}>{indiceMedio ?? "—"}</span>
+                <span className="mb-1 text-tinta2">de 100</span>
+              </div>
+              <p className="mt-2 text-xs text-tinta2">
+                Segurança, esteira, QA e entrega somados; cada ponto perdido tem motivo no mapa abaixo.
+              </p>
+              <div className="mt-5 flex h-3 gap-[2px] overflow-hidden rounded-full">
+                {porRisco.filter((x) => x.n > 0).map((x) => (
+                  <span key={x.r} title={`${x.n} esteira(s) com risco ${x.r}`} style={{ flex: x.n, background: { critico: "#dc3c3d", alto: "#e76624", moderado: "#d28e05", baixo: "#0aac23" }[x.r] }} />
+                ))}
+              </div>
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-tinta2">
+                {porRisco.map((x) => (
+                  <span key={x.r} className="inline-flex items-center gap-1.5">
+                    <SeloRisco risco={x.r} /> <span className="num font-semibold text-tinta">{x.n}</span>
+                  </span>
+                ))}
+              </div>
+            </section>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              <section className="cartao p-5">
+                <Medidor pct={comEsteira.length ? (100 * verdesAgora) / comEsteira.length : null} rotulo="Esteiras verdes agora"
+                  sub={<>{verdesAgora} de {comEsteira.length}{rodandoAgora ? ` · ${rodandoAgora} rodando` : ""}</>} />
+              </section>
+              <section className="cartao p-5">
+                <Medidor pct={segVer ? (100 * segOk) / segVer : null} rotulo="Verificações de segurança verdes"
+                  sub={<><span className="text-[#f07a7a]">{vC} crítica(s)</span> · <span className="text-[#f29a6b]">{vH} alta(s)</span></>} />
+              </section>
+              <section className="cartao p-5">
+                <Medidor pct={t} rotulo={`Portão de QA aprovado · ${dias}d`} sub={<>{rods.length - barradas} de {rods.length} rodadas{delta ? ` · ${delta.texto}` : ""}</>} />
+              </section>
+              <section className="cartao p-5">
+                <Medidor pct={cenTot ? (100 * cenOk) / cenTot : null} rotulo="Cenários de teste aprovados"
+                  sub={<>{Math.round(cenOk)} de {cenTot} na última rodada de cada esteira</>} />
+              </section>
+              <section className="cartao p-5">
+                <Medidor pct={concluidas ? (100 * verdes) / concluidas : null} rotulo={`Execuções verdes · ${dias}d`}
+                  sub={<>{concluidas} execuções · média {minutos(duracaoMedia(exs))}</>} />
+              </section>
+              <section className="cartao p-5">
+                <Medidor pct={comDeploy.length ? (100 * (comDeploy.length - deployRuim.length)) / comDeploy.length : null} rotulo="Deploys saudáveis"
+                  sub={comDeploy.length ? <>{deployRuim.length ? <span className="text-[#f07a7a]">{deployRuim.length} bloqueado(s)/falhando</span> : "todos ok"} de {comDeploy.length}</> : "nenhum deploy publicado"} />
+              </section>
+            </div>
+          </div>
+
+          <Cartao titulo="Mapa de risco · última execução de cada esteira"
+            acao={<span className="text-[11px] text-tinta3">✓ passou · ✕ falhou (nº de jobs) · – não se aplica · ◌ rodando · clique para abrir o job</span>}>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead className="text-[11px] uppercase tracking-wider text-tinta3">
+                  <tr className="border-b border-linha">
+                    <th className="py-2 pr-4 font-semibold">Esteira</th>
+                    <th className="py-2 pr-4 font-semibold">Saúde</th>
+                    <th className="py-2 pr-4 font-semibold">Risco</th>
+                    {CATEGORIAS.map((c) => (
+                      <th key={c.id} className="py-2 pr-2 text-center font-semibold" title={c.dica}>{c.nome}</th>
+                    ))}
+                    <th className="num py-2 pr-4 text-right font-semibold">Vulns C/A</th>
+                    <th className="num py-2 pr-4 text-right font-semibold">Testes</th>
+                    <th className="py-2 pr-4 font-semibold">Deploy</th>
+                    <th className="num py-2 text-right font-semibold">Verde 30d</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-linha">
+                  {sd.map((x) => (
+                    <tr key={x.repo} className="group align-middle">
+                      <td className="py-3 pr-4">
+                        <Link href={`/r/${x.repo}`} className="font-semibold text-tinta group-hover:text-s1">{curto(x.repo)}</Link>
+                        <div className="text-[11px] text-tinta3">
+                          {x.workflow ? <a href={x.url} target="_blank" rel="noreferrer" className="hover:underline">{x.branch} · {haQuanto(x.em)}</a> : "sem esteira ainda"}
+                        </div>
+                      </td>
+                      <td className="py-3 pr-4"><Indice valor={x.indice} /></td>
+                      <td className="py-3 pr-4"><SeloRisco risco={x.risco} /></td>
+                      {CATEGORIAS.map((c) => (
+                        <td key={c.id} className="py-3 pr-2 text-center"><CelulaEtapa s={x} cat={c.id} /></td>
+                      ))}
+                      <td className="num py-3 pr-4 text-right">
+                        {x.seguranca.criticas + x.seguranca.altas === 0 ? (
+                          <span className="text-tinta3">0</span>
+                        ) : (
+                          <span><span className="font-semibold text-[#f07a7a]">{x.seguranca.criticas}</span><span className="text-tinta3"> / </span><span className="font-semibold text-[#f29a6b]">{x.seguranca.altas}</span></span>
+                        )}
+                      </td>
+                      <td className="num py-3 pr-4 text-right">
+                        {x.qa ? (
+                          <span title={`${x.qa.cenarios} cenário(s) na última rodada`}>
+                            {x.qa.aprovacao == null ? "—" : `${x.qa.aprovacao.toFixed(1)}%`}<span className="text-tinta3"> · {x.qa.cenarios}</span>
+                          </span>
+                        ) : <span className="text-tinta3">sem rodada</span>}
+                      </td>
+                      <td className="py-3 pr-4 text-xs">
+                        {!x.deploy ? <span className="text-tinta3">—</span> : x.deploy.estado === "success" ? (
+                          <a href={x.deploy.url} target="_blank" rel="noreferrer" className="font-semibold text-[#53c556] hover:underline">✓ {x.deploy.ambiente}</a>
+                        ) : (
+                          <a href={x.deploy.url} target="_blank" rel="noreferrer" className="font-semibold text-[#f07a7a] hover:underline" title={x.deploy.descricao}>
+                            ✕ {x.deploy.bloqueado ? "bloqueado" : x.deploy.estado} · {x.deploy.ambiente}
+                          </a>
+                        )}
+                      </td>
+                      <td className="num py-3 text-right">{x.taxaVerde == null ? "—" : `${x.taxaVerde.toFixed(0)}%`}<span className="text-tinta3"> · {x.execucoes}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Cartao>
+
+          <div className="grid gap-6 xl:grid-cols-2">
+            <Cartao titulo="Onde a saúde cai · pontos perdidos por área" acao={<Legenda itens={AREAS.map((a) => ({ nome: a.nome, cor: a.cor }))} />}>
+              <ul className="space-y-3.5">
+                {sd.map((x) => {
+                  const perdido = x.penalidades.reduce((t, p) => t + p.pontos, 0);
+                  return (
+                    <li key={x.repo}>
+                      <div className="mb-1 flex items-baseline justify-between gap-3 text-xs">
+                        <span className="font-semibold text-tinta">{curto(x.repo)}</span>
+                        <span className="num text-tinta2">{perdido ? `−${perdido}` : "nada a apontar"}</span>
+                      </div>
+                      {perdido > 0 ? <BarraPerdas s={x} escala={escalaPerda} /> : <div className="h-3 w-full rounded-full bg-ok/10" />}
+                      {x.penalidades.length > 0 && (
+                        <div className="mt-1 text-[11px] leading-relaxed text-tinta3">
+                          {x.penalidades.slice(0, 3).map((p) => `−${p.pontos} ${p.motivo}`).join(" · ")}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </Cartao>
+            <Cartao titulo="Vulnerabilidades corrigíveis abertas" acao={<Legenda itens={[{ nome: "Crítica", cor: "#dc3c3d" }, { nome: "Alta", cor: "#e76624" }]} />}>
+              <ul className="space-y-3.5">
+                {sd.map((x) => (
+                  <li key={x.repo}>
+                    <div className="mb-1 flex items-baseline justify-between gap-3 text-xs">
+                      <span className="font-semibold text-tinta">{curto(x.repo)}</span>
+                      <span className="num">
+                        {x.seguranca.criticas + x.seguranca.altas === 0 ? (
+                          <span className="text-[#53c556]">✓ limpo</span>
+                        ) : (
+                          <><span className="font-semibold text-[#f07a7a]">{x.seguranca.criticas} crít.</span> · <span className="font-semibold text-[#f29a6b]">{x.seguranca.altas} altas</span></>
+                        )}
+                      </span>
+                    </div>
+                    {x.seguranca.criticas + x.seguranca.altas > 0 ? <BarraVulns c={x.seguranca.criticas} h={x.seguranca.altas} escala={escalaVuln} /> : <div className="h-3 w-full rounded-full bg-ok/10" />}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-4 text-[11px] text-tinta3">
+                Trivy no código e nas imagens (só o que tem versão corrigida), npm audit, gosec e govulncheck. O menu <Link href="/corrigir" className="text-s1 hover:underline">Corrigir</Link> resolve a maior parte sozinho.
+              </p>
+            </Cartao>
+          </div>
+
+          <div className="grid gap-6 xl:grid-cols-3">
+            <Cartao titulo="O que o portão de QA verifica" className="xl:col-span-2"
+              acao={<span className="text-[11px] text-tinta3">✓ ok · ✕ barrou · ! aviso · · sem rodada</span>}>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead className="text-[11px] uppercase tracking-wider text-tinta3">
+                    <tr className="border-b border-linha">
+                      <th className="py-2 pr-4 font-semibold">Critério</th>
+                      {sd.map((x) => <th key={x.repo} className="py-2 pr-2 text-center font-semibold normal-case tracking-normal">{curto(x.repo)}</th>)}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-linha">
+                    {CRITERIOS_QA.map((c) => (
+                      <tr key={c.nome}>
+                        <td className="py-2.5 pr-4">
+                          <div className="font-semibold text-tinta">{c.nome}</div>
+                          <div className="text-[11px] text-tinta3">{c.o_que}</div>
+                        </td>
+                        {sd.map((x) => {
+                          const q = x.qa;
+                          const barrou = q?.barreiras.some((b) => c.codigos.includes(b));
+                          const avisou = q?.avisos.some((b) => c.codigos.includes(b));
+                          return (
+                            <td key={x.repo} className="py-2.5 pr-2 text-center text-sm font-bold">
+                              {!q ? <span className="text-tinta3">·</span> : barrou ? <span className="text-[#f07a7a]" title="barrou a última rodada">✕</span> : avisou ? <span className="text-[#e6b04a]" title="aviso na última rodada">!</span> : <span className="text-[#53c556]" title="ok na última rodada">✓</span>}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="mt-3 text-[11px] text-tinta3">
+                Os limites (defeitos por severidade, aprovação e cobertura mínimas, se falha sem triagem barra) ficam no <span className="font-mono">qa.ini</span> de cada repositório. Testes de {comQA.length} esteira(s) com rodada.
+              </p>
+            </Cartao>
+            <Cartao titulo="Origem das vulnerabilidades">
+              {fontes.length === 0 ? (
+                <Vazio texto="Nenhuma vulnerabilidade corrigível aberta." />
+              ) : (
+                <ul className="divide-y divide-linha">
+                  {fontes.slice(0, 10).map((f) => (
+                    <li key={f.repo + f.onde + f.tipo} className="py-2.5">
+                      <a href={f.url} target="_blank" rel="noreferrer" className="block hover:opacity-80">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="truncate font-semibold text-tinta">{f.onde}</span>
+                          <span className="num shrink-0"><span className="text-[#f07a7a]">{f.criticas}</span> / <span className="text-[#f29a6b]">{f.altas}</span></span>
+                        </div>
+                        <div className="text-[11px] text-tinta3">{curto(f.repo)} · {f.tipo} · {f.origem}</div>
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Cartao>
+          </div>
+        </>
+      )}
 
       <div className="grid gap-6 xl:grid-cols-3">
         <Cartao titulo={`Rodadas do portão por dia · ${dias} dias`} className="xl:col-span-2"
@@ -145,7 +373,7 @@ export default async function VisaoGeral({ searchParams }: { searchParams: Promi
       </div>
 
       <div className="grid gap-6 xl:grid-cols-3">
-        <Cartao titulo="Esteiras" className="xl:col-span-2">
+        <Cartao titulo="Histórico do portão de QA" className="xl:col-span-2">
           <div className="overflow-x-auto">
             <table className="w-full text-left">
               <thead className="text-[11px] uppercase tracking-wider text-tinta3">

@@ -69,27 +69,60 @@ func AnalisarJob(job, link, log string) []Problema {
 	ls := Linhas(log)
 	var ps []Problema
 
-	velha := map[string]string{
-		"Specify a project or solution file":                      ".NET compilava na raiz do repositório, onde não há solução nem projeto.",
-		"could not read Username for 'https://github.com'":        "a promoção buscava as branches sem credencial e quebrava em repositório privado.",
-		"Some specified paths were not resolved, unable to cache": "o cache do Node apontava para um arquivo de dependências que não existe.",
-		"Not a valid object name origin/":                         "a promoção procurava um ambiente (dev ou hml) que ainda não existia.",
+	velha := [][2]string{ // na ordem: a primeira que bater explica o job
+		{"Specify a project or solution file", ".NET compilava na raiz do repositório, onde não há solução nem projeto."},
+		{"could not read Username for 'https://github.com'", "a promoção buscava as branches sem credencial e quebrava em repositório privado."},
+		{"Some specified paths were not resolved, unable to cache", "o cache do Node apontava para um arquivo de dependências que não existe."},
+		{"Not a valid object name origin/", "a promoção procurava um ambiente (dev ou hml) que ainda não existia."},
+		{"already contains a project with the filename", "a solução montada pela esteira recusou projetos em pastas aninhadas."},
+		{"failed to calculate checksum of ref", "o build da imagem usava a pasta do Dockerfile como contexto, e o Dockerfile copia arquivos de outra pasta (o docker-compose usa a raiz)."},
+		{"DockerImageNotFoundException", "testes de integração com Testcontainers rodaram no Windows, que não roda contêiner Linux; a versão atual roda esses projetos só no Linux."},
+		{"generated/prisma/client.js' or its corresponding type declarations", "o build do Node rodou sem gerar o client do Prisma (ele é gerado no build e não fica no repositório)."},
+		{"@prisma/client did not initialize yet", "os testes do Node rodaram sem gerar o client do Prisma."},
+		{"No such image:", "testes de integração com contêiner rodaram no Windows, que não roda contêiner Linux; a versão atual roda esses projetos só no Linux."},
 	}
-	for chave, causa := range velha {
+	for _, r := range velha {
+		chave, causa := r[0], r[1]
 		if strings.Contains(log, chave) {
 			ps = append(ps, Problema{ID: EsteiraVelha, Titulo: "Esteira gerada por uma versão antiga da fábrica",
 				Causa: "No job " + job + ", " + causa + " A versão atual da fábrica já corrige isso.",
-				Onde:  job, Link: link, Trecho: trecho(ls, chave), Auto: true, Acao: "Atualizar a esteira (abre PR)"})
+				Onde:  job, Link: link, Trecho: trecho(ls, chave), Auto: true, Acao: "Atualizar a esteira"})
+			break
 		}
 	}
 
-	if dockerfile, ok := strings.CutPrefix(job, "Imagem "); ok {
-		if m := reBaseImg.FindStringSubmatch(log); m != nil && reTotal.MatchString(log) {
-			n := reTotal.FindStringSubmatch(log)[1]
-			ps = append(ps, Problema{ID: "imagem:" + dockerfile, Titulo: "Imagem Docker com " + n + " vulnerabilidade(s) alta(s) ou crítica(s)",
-				Causa: "Os pacotes do sistema (" + m[1] + ") da imagem final de " + dockerfile + " estão desatualizados; o Trivy achou versões corrigidas.",
-				Onde:  job, Link: link, Trecho: trecho(ls, "│ HIGH", "│ CRITICAL", "Total: "), Auto: true,
-				Acao: "Atualizar os pacotes da imagem (abre PR)"})
+	// esteira gerada antes do --ignore-unfixed: barra também o que não tem correção publicada
+	if strings.Contains(log, "aquasec/trivy") && strings.Contains(log, "--severity HIGH,CRITICAL --exit-code") && !strings.Contains(log, "--ignore-unfixed") && reTotal.MatchString(log) {
+		ps = append(ps, Problema{ID: EsteiraVelha, Titulo: "Esteira gerada por uma versão antiga da fábrica",
+			Causa: "No job " + job + ", o Trivy barra também vulnerabilidade sem correção publicada, que ninguém consegue resolver. A versão atual da fábrica só barra o que tem versão corrigida (--ignore-unfixed).",
+			Onde:  job, Link: link, Auto: true, Acao: "Atualizar a esteira"})
+	}
+
+	if dockerfile, ok := strings.CutPrefix(job, "Imagem "); ok && reTotal.MatchString(log) {
+		a := AnalisarImagem(log)
+		total := a.OS + a.Base + a.App
+		if total > 0 {
+			var partes []string
+			if a.OS > 0 {
+				partes = append(partes, strconv.Itoa(a.OS)+" nos pacotes do sistema ("+a.Sistema+"): atualizados na imagem final")
+			}
+			if a.Base > 0 {
+				partes = append(partes, strconv.Itoa(a.Base)+" no npm/yarn que a imagem node traz embutidos: o app não usa em produção, então saem da imagem final")
+			}
+			if a.App > 0 {
+				partes = append(partes, strconv.Itoa(a.App)+" no que o próprio projeto põe na imagem ("+strings.Join(a.AppItens, ", ")+"): isso se corrige nas dependências do projeto")
+			}
+			p := Problema{ID: "imagem:" + dockerfile, Titulo: "Imagem Docker com " + strconv.Itoa(total) + " vulnerabilidade(s) alta(s) ou crítica(s) corrigíveis",
+				Causa: "Em " + dockerfile + ": " + strings.Join(partes, "; ") + ".",
+				Onde:  job, Link: link, Trecho: trecho(ls, "│ HIGH", "│ CRITICAL", "Total: ")}
+			p.Auto, p.Acao = true, "Corrigir a imagem"
+			if a.App > 0 {
+				p.Passos = []string{
+					"Dependências do app com vulnerabilidade: use a correção do package-lock (card \"Dependências npm\"), se aparecer.",
+					"Ferramenta de desenvolvimento dentro da imagem (ex.: typescript, tsx, vitest em node_modules): copie só as dependências de produção para a imagem final (npm ci --omit=dev numa etapa à parte). Se o app roda uma ferramenta em produção (ex.: prisma migrate), mova-a para \"dependencies\".",
+				}
+			}
+			ps = append(ps, p)
 		}
 	}
 
@@ -124,7 +157,7 @@ func npm(lock, n, job, link string, ls []string) Problema {
 	return Problema{ID: "npm:" + lock, Titulo: "Dependências npm com " + qt,
 		Causa: lock + " fixa versões de pacotes com falhas de segurança conhecidas que já têm versão corrigida.",
 		Onde:  job, Link: link, Trecho: trecho(ls, "│ HIGH", "│ CRITICAL", "Severity: high", "Severity: critical", "vulnerabilit"), Auto: true,
-		Acao: "Corrigir com npm audit fix (abre PR)"}
+		Acao: "Corrigir as dependências"}
 }
 
 func ultimosErros(ls []string) []string {
@@ -152,6 +185,14 @@ func Juntar(ps []Problema) []Problema {
 		if i, ok := visto[p.ID]; ok {
 			if !strings.Contains(out[i].Onde, p.Onde) {
 				out[i].Onde += ", " + p.Onde
+			}
+			if c := strings.TrimSuffix(p.Causa, " A versão atual da fábrica já corrige isso."); !strings.Contains(out[i].Causa, strings.TrimPrefix(c, "No job "+p.Onde+", ")) {
+				out[i].Causa = strings.TrimSuffix(out[i].Causa, " A versão atual da fábrica já corrige isso.") + " No job " + p.Onde + ", " + strings.TrimPrefix(c, "No job "+p.Onde+", ") + " A versão atual da fábrica já corrige isso."
+			}
+			for _, t := range p.Trecho {
+				if len(out[i].Trecho) < 8 {
+					out[i].Trecho = append(out[i].Trecho, t)
+				}
 			}
 			continue
 		}
@@ -216,4 +257,24 @@ func semScript(ls []string) []string {
 		}
 	}
 	return out
+}
+
+// ExplicarPortao: quando os testes fora do Linux falharam por ambiente (contêiner), o portão barrou por
+// isso e não por defeito do código. O card do portão passa a dizer.
+func ExplicarPortao(ps []Problema) {
+	ambiente := false
+	for _, p := range ps {
+		if p.ID == EsteiraVelha && strings.Contains(p.Onde, "Testes (") {
+			ambiente = true
+		}
+	}
+	if !ambiente {
+		return
+	}
+	for i := range ps {
+		if strings.HasPrefix(ps[i].ID, "portao:") {
+			ps[i].Causa = "Provavelmente não é defeito do código: as falhas vêm dos testes de contêiner rodando no Windows (veja o card da esteira). Atualize a esteira e o portão roda de novo; se ainda barrar, aí são falhas reais."
+			ps[i].Passos = []string{"Clique em Atualizar a esteira (card acima).", "Espere a esteira rodar no PR e diagnostique de novo."}
+		}
+	}
 }
