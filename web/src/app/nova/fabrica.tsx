@@ -102,6 +102,7 @@ export function Fabrica({ repos, inicial }: { repos: RepoGH[]; inicial?: string 
   };
 
   const ok = checks.find((c) => c.name === "esteira-ok");
+  const travavel = est ? est.travavel : (repo?.travavel ?? true);
   const alternarSO = (so: string) => {
     const novo = sistemas.includes(so) ? sistemas.filter((x) => x !== so) : [...sistemas, so];
     if (novo.length === 0) return;
@@ -257,9 +258,16 @@ export function Fabrica({ repos, inicial }: { repos: RepoGH[]; inicial?: string 
                   Faça depois do merge do PR da esteira.
                 </p>
                 {repo && !repo.admin && <p className="mt-2 text-xs text-[#e8b04a]">Sua conta não é admin deste repositório.</p>}
+                {repo && repo.admin && !travavel && (
+                  <div className="mt-3 rounded-xl border border-s4/40 bg-s4/10 p-3 text-xs leading-relaxed text-[#e8b04a]">
+                    ! Repositório privado no plano gratuito do GitHub: dá para criar a esteira (ela roda e mostra verde/vermelho em todo PR),
+                    mas o GitHub não deixa travar o botão de merge. Para travar: deixe o repositório público, assine o GitHub Pro ou use uma
+                    organização no plano Team.
+                  </div>
+                )}
               </div>
-              <button className="botao-sec" disabled={pend || (repo && !repo.admin)} onClick={onProteger}>
-                {pend && acao === "proteger" ? "Aplicando…" : "Ativar proteção"}
+              <button className="botao-sec" disabled={pend || (repo && (!repo.admin || !travavel))} onClick={onProteger}>
+                {pend && acao === "proteger" ? "Aplicando…" : !travavel ? "Indisponível no plano gratuito" : "Ativar proteção"}
               </button>
             </div>
             {passos && (

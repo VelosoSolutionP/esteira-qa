@@ -145,7 +145,12 @@ export function LinhasPct({ series, altura = 220 }: { series: Serie[]; altura?: 
   const piso = Math.max(0, Math.min(90, Math.floor((vmin - 2) / 10) * 10));
   const y = (v: number) => m.t + (altura - m.t - m.b) * (1 - (v - piso) / (100 - piso));
   const marcasY = [0, 1, 2, 3, 4].map((i) => piso + ((100 - piso) * i) / 4);
-  const fmt = (t: number) => new Date(t).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+  // período curto (menos de 2 dias): o eixo mostra a hora, senão todas as marcas teriam a mesma data
+  const curto = t1 - t0 < 2 * 86400000;
+  const fmt = (t: number) =>
+    curto
+      ? new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
+      : new Date(t).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
   const marcas = Array.from({ length: 6 }, (_, i) => t0 + ((t1 - t0) * i) / 5);
   const mover = (e: React.MouseEvent) => {
     const r = box.current?.getBoundingClientRect();

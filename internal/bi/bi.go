@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"os"
 	"path/filepath"
@@ -188,6 +189,9 @@ func (c *Coletor) rodadas(repo string) ([]Rodada, error) {
 		r, err := c.rodada(repo, a)
 		if err != nil {
 			continue // artefato sem decisão legível (versão antiga do eqa): fica de fora
+		}
+		for i, f := range r.Falhas { // rodadas antigas guardaram nomes escapados duas vezes
+			r.Falhas[i] = html.UnescapeString(f)
 		}
 		out = append(out, *r)
 	}

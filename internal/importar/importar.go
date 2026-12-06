@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -70,6 +71,10 @@ func Importar(s *nucleo.Sessao, arquivo string, o Opcoes) (Resumo, error) {
 		return Resumo{}, err
 	}
 	casos, err := ler(b, filepath.Dir(arquivo))
+	for i := range casos { // alguns runners escapam duas vezes (o XML já tira uma): &quot; vira "
+		casos[i].Nome = desescapar(casos[i].Nome)
+		casos[i].Classe = desescapar(casos[i].Classe)
+	}
 	if err != nil {
 		return Resumo{}, fmt.Errorf("%s: %w", arquivo, err)
 	}
@@ -176,4 +181,11 @@ func rotulo(c Caso) string {
 func nomeArquivo(c Caso) string {
 	h := sha256.Sum256([]byte(idCaso(c) + "|" + c.Config))
 	return "caso-" + hex.EncodeToString(h[:6])
+}
+
+func desescapar(s string) string {
+	if !strings.Contains(s, "&") {
+		return s
+	}
+	return html.UnescapeString(s)
 }

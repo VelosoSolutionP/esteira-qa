@@ -58,6 +58,7 @@ export interface RepoGH {
   url: string;
   padrao: string;
   esteira: boolean;
+  travavel: boolean;
   avatar: string;
 }
 
@@ -69,6 +70,7 @@ export interface Esteira {
   receitas: ReceitaInfo[];
   sistemas: string[];
   semTestes: boolean;
+  travavel: boolean;
   jobsZest: string[];
   jobs: string[];
   ci: string;
