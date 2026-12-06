@@ -1,0 +1,501 @@
+package painel
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/VelosoSolutionP/esteira-qa/internal/diagnostico"
+	"github.com/VelosoSolutionP/esteira-qa/internal/github"
+)
+
+type resumoDeploy struct {
+	Vistos     int    `json:"vistos"`
+	Falhos     int    `json:"falhos"`
+	Estado     string `json:"estado"`
+	Descricao  string `json:"descricao"`
+	URL        string `json:"url"`
+	Ambiente   string `json:"ambiente"`
+	Ultimo     string `json:"ultimo"`
+	SemSucesso bool   `json:"semSucesso"`
+}
+
+type resultadoDiag struct {
+	Repo       string                 `json:"repo"`
+	Verificado time.Time              `json:"verificado"`
+	Execucoes  []github.Execucao      `json:"execucoes"`
+	Deploy     *resumoDeploy          `json:"deploy,omitempty"`
+	Problemas  []diagnostico.Problema `json:"problemas"`
+
+	logs      map[string]string // job → log, para a correção que precisa ler o log de novo
+	ref       string            // ref do último deploy
+	urlDeploy string            // endereço do último deploy (dá o projeto e o time da Vercel)
+}
+
+func (f *Fabrica) diagnostico(w http.ResponseWriter, r *http.Request) {
+	repo := r.URL.Query().Get("repo")
+	if !nomeRepo.MatchString(repo) {
+		http.Error(w, "repo inválido (use dono/nome)", http.StatusBadRequest)
+		return
+	}
+	d, err := f.diagnosticar(repo)
+	if err != nil {
+		falhar(w, err)
+		return
+	}
+	responder(w, d)
+}
+
+func (f *Fabrica) diagnosticar(repo string) (*resultadoDiag, error) {
+	d := &resultadoDiag{Repo: repo, Verificado: time.Now(), Execucoes: []github.Execucao{}, Problemas: []diagnostico.Problema{}, logs: map[string]string{}}
+	var ps []diagnostico.Problema
+
+	// esteira: a execução concluída mais recente de cada workflow
+	execs, err := f.GH.Execucoes(repo, 40)
+	if err != nil {
+		return nil, err
+	}
+	visto := map[string]bool{}
+	for _, x := range execs {
+		if x.Status != "completed" || visto[x.Nome] || len(visto) >= 4 {
+			continue
+		}
+		visto[x.Nome] = true
+		d.Execucoes = append(d.Execucoes, x)
+		if x.Conclusao != "failure" {
+			continue
+		}
+		jobs, err := f.GH.Jobs(repo, x.ID)
+		if err != nil {
+			return nil, err
+		}
+		outros := 0
+		for _, j := range jobs {
+			if j.Resultado == "failure" && j.Nome != "esteira-ok" {
+				outros++
+			}
+		}
+		lidos := 0
+		for _, j := range jobs {
+			if j.Resultado != "failure" || lidos >= 10 || (j.Nome == "esteira-ok" && outros > 0) {
+				continue
+			}
+			lidos++
+			log, err := f.GH.LogJob(repo, j.ID)
+			if err != nil {
+				log = ""
+			}
+			d.logs[j.Nome] = log
+			ps = append(ps, diagnostico.AnalisarJob(j.Nome, j.URL, log)...)
+		}
+	}
+
+	// deploys (Vercel, Netlify e afins publicam o resultado no GitHub)
+	if p := f.diagDeploy(repo, d); p != nil {
+		ps = append([]diagnostico.Problema{*p}, ps...)
+	}
+	d.Problemas = diagnostico.Juntar(ps)
+	if d.Problemas == nil {
+		d.Problemas = []diagnostico.Problema{}
+	}
+	return d, nil
+}
+
+func (f *Fabrica) diagDeploy(repo string, d *resultadoDiag) *diagnostico.Problema {
+	deps, err := f.GH.Deploys(repo, 10)
+	if err != nil || len(deps) == 0 {
+		return nil
+	}
+	res := &resumoDeploy{Vistos: len(deps), SemSucesso: true}
+	for i, dep := range deps {
+		st, err := f.GH.UltimoStatus(repo, dep.ID)
+		if err != nil {
+			continue
+		}
+		if st.Estado == "failure" || st.Estado == "error" {
+			res.Falhos++
+		}
+		if st.Estado == "success" {
+			res.SemSucesso = false
+		}
+		if i == 0 {
+			res.Estado, res.Descricao, res.URL, res.Ambiente, res.Ultimo = st.Estado, st.Descricao, st.URL, dep.Ambiente, dep.Sha
+			d.ref, d.urlDeploy = dep.Ref, st.URL
+		}
+	}
+	d.Deploy = res
+	if res.Estado != "failure" && res.Estado != "error" {
+		return nil
+	}
+	onde := "deploy em " + res.Ambiente
+	falhos := diagnostico.Contar(res.Falhos, res.Vistos) + " deploys recentes falharam"
+	if strings.Contains(strings.ToLower(res.Descricao), "blocked") {
+		p := &diagnostico.Problema{ID: diagnostico.DeployVercel, Titulo: "Deploy bloqueado pela Vercel", Onde: onde, Link: res.URL}
+		c, err := f.GH.Commit(repo, res.Ultimo)
+		autor := ""
+		if err == nil && c.Autor != nil {
+			autor = c.Autor.Login
+		}
+		dominio := ""
+		if err == nil {
+			if i := strings.LastIndex(c.Commit.Autor.Email, "@"); i >= 0 {
+				dominio = c.Commit.Autor.Email[i:]
+			}
+		}
+		if autor == "" {
+			p.Causa = "A Vercel só publica commits de quem ela reconhece como dono do projeto. O último commit usa o e-mail …" + dominio +
+				", que não está ligado a nenhuma conta do GitHub, então ela bloqueia. " + falhos + "."
+			p.Passos = []string{"Em github.com/settings/emails, adicione e confirme o e-mail …" + dominio + ": os commits passam a ser da sua conta.",
+				"Ou, neste repositório: git config user.email <o e-mail da sua conta do GitHub>."}
+		} else {
+			p.Causa = "O último commit é da conta " + autor + " do GitHub e mesmo assim foi bloqueado: a Vercel não reconhece essa conta como dona do projeto. " +
+				"Acontece quando a conta da Vercel está ligada a outro login do GitHub, ou com repositório privado no plano Hobby (que não aceita colaborador). " + falhos + "."
+			p.Passos = []string{"Na Vercel: Account Settings → Authentication, conecte a conta " + autor + " do GitHub (a mesma que faz os commits).",
+				"Ou deixe o repositório público, ou passe o projeto para o plano Pro."}
+		}
+		if err == nil {
+			p.Trecho = []string{"Deployment was blocked · commit " + res.Ultimo[:7] + " · autor: " + c.Commit.Autor.Nome + " <…" + dominio + "> · conta: " + map[bool]string{true: autor, false: "nenhuma"}[autor != ""]}
+		}
+		if f.tokenVercel() != "" {
+			p.Auto, p.Acao = true, "Publicar agora pela sua conta da Vercel"
+			p.Passos = append([]string{"O botão publica este commit pela conta dona do projeto (sem o bloqueio). Os passos abaixo evitam que os próximos voltem a ser bloqueados."}, p.Passos...)
+		} else {
+			p.PedeVercel = true
+		}
+		return p
+	}
+	return &diagnostico.Problema{ID: "deploy-falhou", Titulo: "O deploy falhou",
+		Causa: "Último deploy: " + res.Descricao + ". " + falhos + ".", Onde: onde, Link: res.URL,
+		Passos: []string{"Abra o deploy pelo link e veja o log do build na plataforma.", "Corrija e suba de novo."}}
+}
+
+type pedidoCorrecao struct {
+	Repo string `json:"repo"`
+	ID   string `json:"id"`
+}
+
+var slugAlvo = regexp.MustCompile(`[^a-z0-9]+`)
+
+func (f *Fabrica) corrigir(w http.ResponseWriter, r *http.Request) {
+	var p pedidoCorrecao
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&p); err != nil || !nomeRepo.MatchString(p.Repo) || p.ID == "" {
+		http.Error(w, "pedido inválido", http.StatusBadRequest)
+		return
+	}
+	// refaz o diagnóstico: só corrige o que ainda está quebrado, com o alvo que o servidor achou
+	d, err := f.diagnosticar(p.Repo)
+	if err != nil {
+		falhar(w, err)
+		return
+	}
+	var alvo *diagnostico.Problema
+	for i := range d.Problemas {
+		if d.Problemas[i].ID == p.ID {
+			alvo = &d.Problemas[i]
+		}
+	}
+	if alvo == nil {
+		falhar(w, errors.New("esse problema não aparece mais no diagnóstico: atualize a página"))
+		return
+	}
+	if !alvo.Auto {
+		falhar(w, errors.New("esse problema não tem correção automática: siga os passos"))
+		return
+	}
+	out, err := f.aplicar(r, d, alvo)
+	if err != nil {
+		falhar(w, err)
+		return
+	}
+	responder(w, out)
+}
+
+type resultadoCorrecao struct {
+	Mensagem string     `json:"mensagem"`
+	PR       *github.PR `json:"pr,omitempty"`
+	Commit   string     `json:"commit,omitempty"`
+}
+
+func (f *Fabrica) aplicar(r *http.Request, d *resultadoDiag, p *diagnostico.Problema) (resultadoCorrecao, error) {
+	repo := d.Repo
+	switch {
+	case p.ID == diagnostico.EsteiraVelha:
+		pr, _, err := f.abrirEsteira(r, pedidoEsteira{Repo: repo, Sistemas: []string{"linux", "windows"}})
+		if err != nil {
+			return resultadoCorrecao{}, err
+		}
+		return resultadoCorrecao{Mensagem: "PR da esteira atualizado com a versão atual da fábrica.", PR: &pr}, nil
+
+	case p.ID == diagnostico.DeployVercel:
+		if f.tokenVercel() == "" {
+			return resultadoCorrecao{}, errors.New("conecte a Vercel primeiro (campo no card)")
+		}
+		url, err := f.publicarVercel(r.Context(), repo, d)
+		if err != nil {
+			return resultadoCorrecao{}, err
+		}
+		return resultadoCorrecao{Mensagem: "Deploy criado pela sua conta da Vercel: " + url}, nil
+
+	case strings.HasPrefix(p.ID, "imagem:"):
+		df := strings.TrimPrefix(p.ID, "imagem:")
+		sistema := ""
+		for _, job := range strings.Split(p.Onde, ", ") {
+			if s := diagnostico.SistemaDaImagem(d.logs[job]); s != "" {
+				sistema = s
+			}
+		}
+		return f.prDeArquivos(repo, "imagem-"+df, "fix(imagem): atualiza os pacotes do sistema em "+df,
+			"O Trivy achou vulnerabilidades com versão corrigida nos pacotes do sistema da imagem final de `"+df+"`. Este PR acrescenta a atualização dos pacotes logo depois do último `FROM`.",
+			func(destino string) ([]github.ArquivoNovo, string, error) {
+				b, err := f.GH.Arquivo(repo, df, destino)
+				if err != nil || b == nil {
+					return nil, "", fmt.Errorf("não achei %s em %s", df, destino)
+				}
+				novo, ok := diagnostico.CorrigirDockerfile(string(b), sistema)
+				if !ok {
+					return nil, "", fmt.Errorf("não sei corrigir %s automaticamente (sistema %q ou correção já aplicada)", df, sistema)
+				}
+				return []github.ArquivoNovo{{Caminho: df, Conteudo: novo}}, "", nil
+			})
+
+	case strings.HasPrefix(p.ID, "npm:"):
+		lock := strings.TrimPrefix(p.ID, "npm:")
+		return f.prDeArquivos(repo, "npm-"+lock, "fix(deps): npm audit fix em "+path.Dir(lock),
+			"Vulnerabilidades conhecidas com versão corrigida em `"+lock+"`, corrigidas com `npm audit fix` (sem rodar nenhum script do projeto). A esteira deste PR roda os testes antes de qualquer merge.",
+			func(destino string) ([]github.ArquivoNovo, string, error) {
+				return f.npmAuditFix(r.Context(), repo, lock, destino)
+			})
+	}
+	return resultadoCorrecao{}, errors.New("correção desconhecida")
+}
+
+// prDeArquivos grava os arquivos numa branch de correção a partir do ambiente mais baixo e abre o PR.
+func (f *Fabrica) prDeArquivos(repo, alvo, titulo, corpo string, gerar func(destino string) ([]github.ArquivoNovo, string, error)) (resultadoCorrecao, error) {
+	info, err := f.GH.Repo(repo)
+	if err != nil {
+		return resultadoCorrecao{}, err
+	}
+	destino := f.destinoPR(repo, info)
+	arqs, nota, err := gerar(destino)
+	if err != nil {
+		return resultadoCorrecao{}, err
+	}
+	if nota != "" {
+		corpo += "\n\n" + nota
+	}
+	branch := "esteira-qa/corrigir-" + strings.Trim(slugAlvo.ReplaceAllString(strings.ToLower(alvo), "-"), "-")
+	if _, err := f.GH.CommitarEmBranch(repo, destino, branch, titulo+"\n\nCorreção automática do diagnóstico da Esteira QA.", arqs); err != nil {
+		return resultadoCorrecao{}, err
+	}
+	pr, err := f.GH.AbrirPR(repo, branch, destino, titulo, corpo+"\n\nAberto pelo menu **Corrigir** da Esteira QA. A esteira roda neste PR; o merge só libera com `esteira-ok` verde.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")
+	if err != nil {
+		return resultadoCorrecao{}, err
+	}
+	return resultadoCorrecao{Mensagem: "PR aberto para " + destino + ".", PR: &pr}, nil
+}
+
+// npmAuditFix roda o npm numa pasta temporária só com package.json e o lockfile: nenhum script do
+// projeto executa (--ignore-scripts) e nada é instalado (--package-lock-only). Primeiro a correção
+// segura; se ela não mudar nada, sobe a versão maior das dependências diretas que o npm aponta como
+// conserto (o PR diz quais, e a esteira testa).
+func (f *Fabrica) npmAuditFix(ctx context.Context, repo, lock, destino string) ([]github.ArquivoNovo, string, error) {
+	dir := path.Dir(lock)
+	pkgCaminho := path.Join(dir, "package.json")
+	pkg, err := f.GH.Arquivo(repo, pkgCaminho, destino)
+	if err != nil || pkg == nil {
+		return nil, "", fmt.Errorf("não achei %s em %s", pkgCaminho, destino)
+	}
+	antes, err := f.GH.Arquivo(repo, lock, destino)
+	if err != nil || antes == nil {
+		return nil, "", fmt.Errorf("não achei %s em %s", lock, destino)
+	}
+	tmp, err := os.MkdirTemp("", "eqa-npm-")
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	if err := os.WriteFile(filepath.Join(tmp, "package.json"), pkg, 0o600); err != nil {
+		return nil, "", err
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "package-lock.json"), antes, 0o600); err != nil {
+		return nil, "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+	defer cancel()
+	npm := func(args ...string) []byte {
+		// #nosec G204 -- sem shell; os únicos argumentos variáveis são nome@versão validados por rePacoteNpm
+		cmd := exec.CommandContext(ctx, "npm", append(args, "--package-lock-only", "--ignore-scripts", "--no-fund")...)
+		cmd.Dir = tmp
+		out, _ := cmd.Output() // npm sai com 1 quando ainda sobra vulnerabilidade; o que importa são os arquivos
+		return out
+	}
+	ler := func(n string) []byte {
+		b, _ := os.ReadFile(filepath.Join(tmp, n)) // #nosec G304 -- pasta temporária nossa
+		return b
+	}
+
+	npm("audit", "fix")
+	nota := ""
+	if bytes.Equal(antes, ler("package-lock.json")) {
+		var rel struct {
+			Vulns map[string]struct {
+				Severidade string          `json:"severity"`
+				Conserto   json.RawMessage `json:"fixAvailable"`
+			} `json:"vulnerabilities"`
+		}
+		_ = json.Unmarshal(npm("audit", "--json"), &rel)
+		alvos := map[string]bool{}
+		for _, v := range rel.Vulns {
+			var c struct {
+				Nome   string `json:"name"`
+				Versao string `json:"version"`
+				Maior  bool   `json:"isSemVerMajor"`
+			}
+			if (v.Severidade == "high" || v.Severidade == "critical") && json.Unmarshal(v.Conserto, &c) == nil && c.Maior && rePacoteNpm.MatchString(c.Nome+"@"+c.Versao) {
+				alvos[c.Nome+"@"+c.Versao] = true
+			}
+		}
+		if len(alvos) == 0 {
+			return nil, "", errors.New("o npm não tem conserto para essas vulnerabilidades (nenhuma versão corrigida publicada): troque o pacote à mão")
+		}
+		var lista []string
+		for a := range alvos {
+			lista = append(lista, a)
+		}
+		sort.Strings(lista)
+		npm(append([]string{"install"}, lista...)...)
+		nota = "⚠️ **Versão maior:** a correção segura não bastava, então este PR sobe " + "`" + strings.Join(lista, "`, `") + "`" +
+			". Pode haver mudança de API: confira o changelog e o resultado da esteira antes do merge."
+	}
+	depois := ler("package-lock.json")
+	if bytes.Equal(antes, depois) || len(depois) == 0 {
+		return nil, "", errors.New("o npm não conseguiu atualizar o lockfile: atualize os pacotes à mão")
+	}
+	arqs := []github.ArquivoNovo{{Caminho: lock, Conteudo: string(depois)}}
+	if pkg2 := ler("package.json"); len(pkg2) > 0 && !bytes.Equal(pkg, pkg2) {
+		arqs = append(arqs, github.ArquivoNovo{Caminho: pkgCaminho, Conteudo: string(pkg2)})
+	}
+	return arqs, nota, nil
+}
+
+// reVercel lê projeto e time do endereço do deploy: <projeto>-<hash>-<time>.vercel.app
+var reVercel = regexp.MustCompile(`^https://([a-z0-9-]+?)-[a-z0-9]{9}-([a-z0-9-]+)\.vercel\.app`)
+
+// publicarVercel cria o deploy pela API da Vercel com o token do dono: o mesmo commit, sem o bloqueio
+// de autor que vale para o deploy disparado pelo push.
+func (f *Fabrica) publicarVercel(ctx context.Context, repo string, d *resultadoDiag) (string, error) {
+	m := reVercel.FindStringSubmatch(d.urlDeploy)
+	if m == nil {
+		return "", fmt.Errorf("não reconheci o projeto da Vercel em %q", d.urlDeploy)
+	}
+	projeto, time := m[1], m[2]
+	info, err := f.GH.Repo(repo)
+	if err != nil {
+		return "", err
+	}
+	ref := strings.TrimPrefix(d.ref, "refs/heads/")
+	if ref == "" {
+		ref = info.BranchPadrao
+	}
+	corpo, _ := json.Marshal(map[string]any{"name": projeto, "project": projeto, "target": "production",
+		"gitSource": map[string]any{"type": "github", "repoId": info.ID, "ref": ref}})
+	q, err := http.NewRequestWithContext(ctx, "POST", "https://api.vercel.com/v13/deployments?forceNew=1&slug="+time, bytes.NewReader(corpo))
+	if err != nil {
+		return "", err
+	}
+	q.Header.Set("Authorization", "Bearer "+f.tokenVercel())
+	q.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(q) // #nosec G704 -- destino fixo: API da Vercel
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = res.Body.Close() }()
+	var out struct {
+		URL  string `json:"url"`
+		Erro struct {
+			Mensagem string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&out)
+	if res.StatusCode >= 300 {
+		return "", fmt.Errorf("Vercel %d: %s", res.StatusCode, out.Erro.Mensagem)
+	}
+	return "https://" + out.URL, nil
+}
+
+// ---------- token da Vercel: colado no painel, guardado só no servidor ----------
+
+func (f *Fabrica) arqVercel() string { return filepath.Join(f.Pasta, "vercel.token") }
+
+func (f *Fabrica) tokenVercel() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Vercel == "" {
+		if b, err := os.ReadFile(f.arqVercel()); err == nil {
+			f.Vercel = strings.TrimSpace(string(b))
+		}
+	}
+	return f.Vercel
+}
+
+// rePacoteNpm: nome@versão como o registro do npm aceita (nunca começa com "-", então não vira opção).
+var rePacoteNpm = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*@[0-9A-Za-z][0-9A-Za-z.+-]*$`)
+
+var reTokenVercel = regexp.MustCompile(`^[A-Za-z0-9_-]{16,200}$`)
+
+// conectarVercel confere o token na própria Vercel antes de guardar (0600, na pasta do painel).
+func (f *Fabrica) conectarVercel(w http.ResponseWriter, r *http.Request) {
+	var c struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&c); err != nil || !reTokenVercel.MatchString(strings.TrimSpace(c.Token)) {
+		http.Error(w, "token inválido", http.StatusBadRequest)
+		return
+	}
+	tok := strings.TrimSpace(c.Token)
+	q, err := http.NewRequestWithContext(r.Context(), "GET", "https://api.vercel.com/v2/user", nil)
+	if err != nil {
+		falhar(w, err)
+		return
+	}
+	q.Header.Set("Authorization", "Bearer "+tok)
+	res, err := http.DefaultClient.Do(q) // #nosec G704 -- destino fixo: API da Vercel
+	if err != nil {
+		falhar(w, err)
+		return
+	}
+	defer func() { _ = res.Body.Close() }()
+	var u struct {
+		User struct {
+			Username string `json:"username"`
+		} `json:"user"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&u)
+	if res.StatusCode != http.StatusOK {
+		falhar(w, errors.New("a Vercel recusou esse token"))
+		return
+	}
+	if err := os.MkdirAll(f.Pasta, 0o700); err != nil {
+		falhar(w, err)
+		return
+	}
+	if err := os.WriteFile(f.arqVercel(), []byte(tok), 0o600); err != nil {
+		falhar(w, err)
+		return
+	}
+	f.mu.Lock()
+	f.Vercel = tok
+	f.mu.Unlock()
+	responder(w, map[string]string{"conta": u.User.Username})
+}

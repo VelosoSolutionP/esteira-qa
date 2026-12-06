@@ -146,6 +146,18 @@ painel:
 
   Sem teste nenhum, a esteira sai mesmo assim (build, segurança, promoção, portão) e o portão aprova com aviso
   "sem evidência" até existir teste. Para ver a esteira de uma pasta sem GitHub: `eqa esteira gerar --pasta .`.
+- **Corrigir**: escolha o repositório e o painel lê a última execução de cada esteira e os deploys
+  (Vercel, Netlify e afins publicam o resultado no GitHub). Cada falha vira uma causa em português e, quando
+  dá, um botão que corrige abrindo um PR — que passa pela esteira como qualquer mudança:
+
+  | Problema | Correção |
+  |---|---|
+  | esteira gerada por versão antiga da fábrica | atualiza o PR da esteira |
+  | imagem Docker com vulnerabilidades corrigíveis (alpine, debian, ubuntu) | atualiza os pacotes do sistema na imagem final |
+  | dependências npm vulneráveis | `npm audit fix` (sem rodar script do projeto); se não bastar, sobe a versão maior indicada e avisa no PR |
+  | deploy bloqueado pela Vercel | diz se é o e-mail do commit ou a conta ligada à Vercel; com `EQA_VERCEL_TOKEN`, publica pela conta dona |
+  | portão barrou, outras falhas | mostra o erro e os passos (o portão barrando é ele fazendo o trabalho) |
+
 - **BI**: lê os artefatos `qa-relatorio` (`decisao.json`) e as execuções da CI de cada repositório com
   esteira: aprovação do portão por dia, motivos de bloqueio, testes que mais falham, saúde por repositório.
 

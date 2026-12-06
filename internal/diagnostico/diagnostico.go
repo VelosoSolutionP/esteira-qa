@@ -1,0 +1,219 @@
+// Package diagnostico lê o que falhou num repositório (jobs da esteira, deploys) e diz a causa em
+// português, com a correção: automática (o painel abre um PR ou faz o commit) ou manual (os passos).
+package diagnostico
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Problema é uma causa encontrada. ID é estável e carrega o alvo (ex.: "npm:video/package-lock.json"),
+// para o painel refazer o diagnóstico e corrigir sem confiar no que o navegador mandou.
+type Problema struct {
+	ID     string   `json:"id"`
+	Titulo string   `json:"titulo"`
+	Causa  string   `json:"causa"`
+	Onde   string   `json:"onde"`
+	Link   string   `json:"link,omitempty"`
+	Trecho []string `json:"trecho,omitempty"`
+	Auto   bool     `json:"auto"`
+	Acao   string   `json:"acao,omitempty"`
+	Passos []string `json:"passos,omitempty"`
+	// PedeVercel: a correção existe, mas falta conectar a Vercel (o painel mostra o campo do token).
+	PedeVercel bool `json:"pedeVercel,omitempty"`
+}
+
+const (
+	EsteiraVelha = "esteira-desatualizada"
+	DeployVercel = "deploy-vercel"
+)
+
+var (
+	reHora     = regexp.MustCompile(`^\d{4}-\d\d-\d\dT[\d:.]+Z `)
+	reCor      = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	reBaseImg  = regexp.MustCompile(`\((alpine|debian|ubuntu) [^)]*\)\s*│`)
+	reTotal    = regexp.MustCompile(`Total: ([1-9]\d*) \(`)
+	reLockFS   = regexp.MustCompile(`│\s*(\S*package-lock\.json)\s*│\s*npm\s*│\s*([1-9]\d*)\s*│`)
+	reAuditNpm = regexp.MustCompile(`found ([1-9]\d*) vulnerabilit|(\d+) (high|critical) severity vulnerabilit`)
+)
+
+// Linhas tira hora e cor de cada linha do log do GitHub Actions.
+func Linhas(log string) []string {
+	ls := strings.Split(strings.ReplaceAll(log, "\r", ""), "\n")
+	for i, l := range ls {
+		ls[i] = reCor.ReplaceAllString(reHora.ReplaceAllString(l, ""), "")
+	}
+	return ls
+}
+
+func trecho(ls []string, chaves ...string) []string {
+	var out []string
+	for _, l := range ls {
+		for _, c := range chaves {
+			if strings.Contains(l, c) {
+				out = append(out, strings.TrimSpace(l))
+				break
+			}
+		}
+		if len(out) >= 6 {
+			break
+		}
+	}
+	return out
+}
+
+// AnalisarJob olha o log de um job que falhou. Devolve ao menos um problema (o genérico, se nenhuma
+// regra reconhecer a falha).
+func AnalisarJob(job, link, log string) []Problema {
+	ls := Linhas(log)
+	var ps []Problema
+
+	velha := map[string]string{
+		"Specify a project or solution file":                      ".NET compilava na raiz do repositório, onde não há solução nem projeto.",
+		"could not read Username for 'https://github.com'":        "a promoção buscava as branches sem credencial e quebrava em repositório privado.",
+		"Some specified paths were not resolved, unable to cache": "o cache do Node apontava para um arquivo de dependências que não existe.",
+		"Not a valid object name origin/":                         "a promoção procurava um ambiente (dev ou hml) que ainda não existia.",
+	}
+	for chave, causa := range velha {
+		if strings.Contains(log, chave) {
+			ps = append(ps, Problema{ID: EsteiraVelha, Titulo: "Esteira gerada por uma versão antiga da fábrica",
+				Causa: "No job " + job + ", " + causa + " A versão atual da fábrica já corrige isso.",
+				Onde:  job, Link: link, Trecho: trecho(ls, chave), Auto: true, Acao: "Atualizar a esteira (abre PR)"})
+		}
+	}
+
+	if dockerfile, ok := strings.CutPrefix(job, "Imagem "); ok {
+		if m := reBaseImg.FindStringSubmatch(log); m != nil && reTotal.MatchString(log) {
+			n := reTotal.FindStringSubmatch(log)[1]
+			ps = append(ps, Problema{ID: "imagem:" + dockerfile, Titulo: "Imagem Docker com " + n + " vulnerabilidade(s) alta(s) ou crítica(s)",
+				Causa: "Os pacotes do sistema (" + m[1] + ") da imagem final de " + dockerfile + " estão desatualizados; o Trivy achou versões corrigidas.",
+				Onde:  job, Link: link, Trecho: trecho(ls, "│ HIGH", "│ CRITICAL", "Total: "), Auto: true,
+				Acao: "Atualizar os pacotes da imagem (abre PR)"})
+		}
+	}
+
+	for _, m := range reLockFS.FindAllStringSubmatch(log, -1) {
+		ps = append(ps, npm(m[1], m[2], job, link, ls))
+	}
+	if dir, ok := strings.CutPrefix(job, "Node "); ok && reAuditNpm.MatchString(log) && len(ps) == 0 {
+		lock := strings.TrimPrefix(strings.TrimSpace(dir)+"/package-lock.json", "./")
+		ps = append(ps, npm(lock, "", job, link, ls))
+	}
+
+	if len(ps) == 0 && strings.Contains(job, "Portão") {
+		ps = append(ps, Problema{ID: "portao:" + job, Titulo: "O portão de QA barrou",
+			Causa: "Algum teste falhou sem ser classificado, ou um critério do qa.ini não foi atendido. É o portão fazendo o trabalho dele.",
+			Onde:  job, Link: link, Trecho: trecho(semScript(ls), "##[error]", "✘", "cenários "),
+			Passos: []string{"Abra o relatório (artefato qa-relatorio) e veja quais testes falharam.", "Corrija o código ou o teste; se a falha for de ambiente ou instabilidade, classifique com eqa achado.", "Suba de novo no mesmo PR: o portão roda outra vez."}})
+	}
+	if len(ps) == 0 {
+		ps = append(ps, Problema{ID: "falha:" + job, Titulo: "Falha sem correção automática conhecida",
+			Causa: "Nenhuma regra do diagnóstico reconheceu a falha do job " + job + ". As linhas abaixo são o erro.",
+			Onde:  job, Link: link, Trecho: ultimosErros(ls),
+			Passos: []string{"Leia o trecho do erro (ou abra o job).", "Se for falha do código, corrija no PR; se parecer falha da esteira, avise para virar regra nova."}})
+	}
+	return ps
+}
+
+func npm(lock, n, job, link string, ls []string) Problema {
+	qt := "vulnerabilidades"
+	if n != "" {
+		qt = n + " vulnerabilidade(s) alta(s) ou crítica(s)"
+	}
+	return Problema{ID: "npm:" + lock, Titulo: "Dependências npm com " + qt,
+		Causa: lock + " fixa versões de pacotes com falhas de segurança conhecidas que já têm versão corrigida.",
+		Onde:  job, Link: link, Trecho: trecho(ls, "│ HIGH", "│ CRITICAL", "Severity: high", "Severity: critical", "vulnerabilit"), Auto: true,
+		Acao: "Corrigir com npm audit fix (abre PR)"}
+}
+
+func ultimosErros(ls []string) []string {
+	var out []string
+	for _, l := range ls {
+		t := strings.TrimSpace(l)
+		lw := strings.ToLower(t)
+		if strings.Contains(t, "##[error]") || strings.HasPrefix(lw, "error") || strings.Contains(lw, " error ") || strings.Contains(lw, "fatal:") || strings.Contains(lw, "failed") {
+			if !strings.Contains(t, "Process completed with exit code") {
+				out = append(out, t)
+			}
+		}
+	}
+	if len(out) > 6 {
+		out = out[len(out)-6:]
+	}
+	return out
+}
+
+// Juntar remove problemas repetidos (o mesmo ID achado em vários jobs).
+func Juntar(ps []Problema) []Problema {
+	visto := map[string]int{}
+	var out []Problema
+	for _, p := range ps {
+		if i, ok := visto[p.ID]; ok {
+			if !strings.Contains(out[i].Onde, p.Onde) {
+				out[i].Onde += ", " + p.Onde
+			}
+			continue
+		}
+		visto[p.ID] = len(out)
+		out = append(out, p)
+	}
+	return out
+}
+
+// CorrigirDockerfile acrescenta a atualização dos pacotes do sistema logo depois do último FROM
+// (a imagem final). Devolve false se não souber corrigir ou se a correção já estiver lá.
+func CorrigirDockerfile(conteudo, sistema string) (string, bool) {
+	var cmd string
+	switch sistema {
+	case "alpine":
+		cmd = "RUN apk upgrade --no-cache"
+	case "debian", "ubuntu":
+		cmd = "RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*"
+	default:
+		return conteudo, false
+	}
+	if strings.Contains(conteudo, "apk upgrade") || strings.Contains(conteudo, "apt-get upgrade") {
+		return conteudo, false
+	}
+	ls := strings.Split(conteudo, "\n")
+	ultimo := -1
+	for i, l := range ls {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(l)), "FROM ") {
+			ultimo = i
+		}
+	}
+	if ultimo < 0 {
+		return conteudo, false
+	}
+	// pula continuações de linha do FROM (raro, mas válido)
+	for ultimo < len(ls)-1 && strings.HasSuffix(strings.TrimSpace(ls[ultimo]), "\\") {
+		ultimo++
+	}
+	novo := append([]string{}, ls[:ultimo+1]...)
+	novo = append(novo, "# pacotes do sistema atualizados (correção da Esteira QA: vulnerabilidades com versão corrigida)", cmd)
+	novo = append(novo, ls[ultimo+1:]...)
+	return strings.Join(novo, "\n"), true
+}
+
+// SistemaDaImagem lê no log do Trivy qual sistema a imagem usa (alpine, debian, ubuntu).
+func SistemaDaImagem(log string) string {
+	if m := reBaseImg.FindStringSubmatch(log); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// Contar é um atalho para mensagens ("3 de 10").
+func Contar(a, b int) string { return strconv.Itoa(a) + " de " + strconv.Itoa(b) }
+
+// semScript tira as linhas que são o próprio script do passo (o GitHub ecoa o script antes de rodar).
+func semScript(ls []string) []string {
+	var out []string
+	for _, l := range ls {
+		if !strings.Contains(l, "echo ") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
