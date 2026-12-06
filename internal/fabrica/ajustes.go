@@ -33,6 +33,13 @@ func ajustarZest(base string, arquivos map[string]bool, ler func(string) string)
 		notas = append(notas, ".NET: o repositório não tem solução na raiz; a esteira monta uma (esteira.sln) com todos os projetos antes de compilar.")
 	}
 
+	// Trivy: só barra vulnerabilidade que tem versão corrigida. Sem correção publicada ("will_not_fix",
+	// "affected") ninguém consegue resolver, e a esteira ficaria vermelha para sempre.
+	if strings.Contains(base, "aquasec/trivy") && !strings.Contains(base, "--ignore-unfixed") {
+		base = strings.ReplaceAll(base, "--severity HIGH,CRITICAL", "--severity HIGH,CRITICAL --ignore-unfixed")
+		notas = append(notas, "Trivy: barra só vulnerabilidade alta ou crítica que já tem versão corrigida (--ignore-unfixed); as sem correção publicada não travam o merge.")
+	}
+
 	// Node: cache-dependency-path para lockfile inexistente derruba o setup-node
 	re := regexp.MustCompile(`(?m)^(\s+)cache: \S+\n\s+cache-dependency-path: (\S+)\n`)
 	base = re.ReplaceAllStringFunc(base, func(m string) string {

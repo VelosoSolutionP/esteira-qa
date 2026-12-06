@@ -89,13 +89,40 @@ func AnalisarJob(job, link, log string) []Problema {
 		}
 	}
 
-	if dockerfile, ok := strings.CutPrefix(job, "Imagem "); ok {
-		if m := reBaseImg.FindStringSubmatch(log); m != nil && reTotal.MatchString(log) {
-			n := reTotal.FindStringSubmatch(log)[1]
-			ps = append(ps, Problema{ID: "imagem:" + dockerfile, Titulo: "Imagem Docker com " + n + " vulnerabilidade(s) alta(s) ou crítica(s)",
-				Causa: "Os pacotes do sistema (" + m[1] + ") da imagem final de " + dockerfile + " estão desatualizados; o Trivy achou versões corrigidas.",
-				Onde:  job, Link: link, Trecho: trecho(ls, "│ HIGH", "│ CRITICAL", "Total: "), Auto: true,
-				Acao: "Atualizar os pacotes da imagem (abre PR)"})
+	// esteira gerada antes do --ignore-unfixed: barra também o que não tem correção publicada
+	if strings.Contains(log, "aquasec/trivy") && strings.Contains(log, "--severity HIGH,CRITICAL --exit-code") && !strings.Contains(log, "--ignore-unfixed") && reTotal.MatchString(log) {
+		ps = append(ps, Problema{ID: EsteiraVelha, Titulo: "Esteira gerada por uma versão antiga da fábrica",
+			Causa: "No job " + job + ", o Trivy barra também vulnerabilidade sem correção publicada, que ninguém consegue resolver. A versão atual da fábrica só barra o que tem versão corrigida (--ignore-unfixed).",
+			Onde:  job, Link: link, Auto: true, Acao: "Atualizar a esteira (abre PR)"})
+	}
+
+	if dockerfile, ok := strings.CutPrefix(job, "Imagem "); ok && reTotal.MatchString(log) {
+		a := AnalisarImagem(log)
+		total := a.OS + a.Base + a.App
+		if total > 0 {
+			var partes []string
+			if a.OS > 0 {
+				partes = append(partes, strconv.Itoa(a.OS)+" nos pacotes do sistema ("+a.Sistema+"): atualizados na imagem final")
+			}
+			if a.Base > 0 {
+				partes = append(partes, strconv.Itoa(a.Base)+" no npm/yarn que a imagem node traz embutidos: o app não usa em produção, então saem da imagem final")
+			}
+			if a.App > 0 {
+				partes = append(partes, strconv.Itoa(a.App)+" no que o próprio projeto põe na imagem ("+strings.Join(a.AppItens, ", ")+"): isso se corrige nas dependências do projeto")
+			}
+			p := Problema{ID: "imagem:" + dockerfile, Titulo: "Imagem Docker com " + strconv.Itoa(total) + " vulnerabilidade(s) alta(s) ou crítica(s) corrigíveis",
+				Causa: "Em " + dockerfile + ": " + strings.Join(partes, "; ") + ".",
+				Onde:  job, Link: link, Trecho: trecho(ls, "│ HIGH", "│ CRITICAL", "Total: ")}
+			if a.OS > 0 || a.Base > 0 {
+				p.Auto, p.Acao = true, "Corrigir a imagem (abre PR)"
+			}
+			if a.App > 0 {
+				p.Passos = []string{
+					"Dependências do app com vulnerabilidade: use a correção do package-lock (card \"Dependências npm\"), se aparecer.",
+					"Ferramenta de desenvolvimento dentro da imagem (ex.: typescript, tsx, vitest em node_modules): copie só as dependências de produção para a imagem final (npm ci --omit=dev numa etapa à parte). Se o app roda uma ferramenta em produção (ex.: prisma migrate), mova-a para \"dependencies\".",
+				}
+			}
+			ps = append(ps, p)
 		}
 	}
 

@@ -230,7 +230,12 @@ func (f *Fabrica) abrirEsteira(r *http.Request, ped pedidoEsteira) (github.PR, *
 	}
 	msg := "Esteira: ZEST Pipeline + promoção (pe) + portão de QA (eqa)\n\nMontada pela fábrica da Esteira QA."
 	destino := f.destinoPR(repo, info)
-	if _, err := f.GH.CommitarEmBranch(repo, destino, branchEsteira, msg, arqs); err != nil {
+	// PR da esteira já aberto: a versão nova entra por cima, preservando as correções já feitas nele
+	partida := destino
+	if pr, _ := f.prEsteiraAberto(repo); pr != nil {
+		partida = branchEsteira
+	}
+	if _, err := f.GH.CommitarEmBranch(repo, partida, branchEsteira, msg, arqs); err != nil {
 		return github.PR{}, nil, err
 	}
 	var testes strings.Builder

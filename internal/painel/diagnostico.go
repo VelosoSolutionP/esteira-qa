@@ -147,6 +147,17 @@ func (f *Fabrica) diagnosticar(repo string) (*resultadoDiag, error) {
 		ps = append([]diagnostico.Problema{*p}, ps...)
 	}
 	d.Problemas = diagnostico.Juntar(ps)
+	// ordem do "Corrigir": primeiro a esteira nova (ela reescreve o ci.yml), por último o merge
+	peso := func(id string) int {
+		switch id {
+		case diagnostico.EsteiraVelha:
+			return 0
+		case CIAntigo:
+			return 2
+		}
+		return 1
+	}
+	sort.SliceStable(d.Problemas, func(i, j int) bool { return peso(d.Problemas[i].ID) < peso(d.Problemas[j].ID) })
 	diagnostico.ExplicarPortao(d.Problemas)
 	if d.Problemas == nil {
 		d.Problemas = []diagnostico.Problema{}
@@ -305,24 +316,24 @@ func (f *Fabrica) aplicar(r *http.Request, d *resultadoDiag, p *diagnostico.Prob
 
 	case strings.HasPrefix(p.ID, "imagem:"):
 		df := strings.TrimPrefix(p.ID, "imagem:")
-		sistema := ""
+		var analise diagnostico.AnaliseImagem
 		for _, job := range strings.Split(p.Onde, ", ") {
-			if s := diagnostico.SistemaDaImagem(d.logs[job]); s != "" {
-				sistema = s
+			if x := diagnostico.AnalisarImagem(d.logs[job]); x.OS+x.Base > 0 {
+				analise = x
 			}
 		}
-		return f.prDeArquivos(repo, "imagem-"+df, "fix(imagem): atualiza os pacotes do sistema em "+df,
-			"O Trivy achou vulnerabilidades com versão corrigida nos pacotes do sistema da imagem final de `"+df+"`. Este PR acrescenta a atualização dos pacotes logo depois do último `FROM`.",
+		return f.prDeArquivos(repo, "imagem-"+df, "fix(imagem): corrige as vulnerabilidades da imagem final de "+df,
+			"O Trivy achou vulnerabilidades com versão corrigida na imagem final de `"+df+"`. A esteira deste PR reconstrói e reexamina a imagem antes de qualquer merge.",
 			func(destino string) ([]github.ArquivoNovo, string, error) {
 				b, err := f.GH.Arquivo(repo, df, destino)
 				if err != nil || b == nil {
 					return nil, "", fmt.Errorf("não achei %s em %s", df, destino)
 				}
-				novo, ok := diagnostico.CorrigirDockerfile(string(b), sistema)
+				novo, feito, ok := diagnostico.CorrigirImagem(string(b), analise)
 				if !ok {
-					return nil, "", fmt.Errorf("não sei corrigir %s automaticamente (sistema %q ou correção já aplicada)", df, sistema)
+					return nil, "", fmt.Errorf("não sei corrigir %s automaticamente: a imagem final usa npm/yarn em produção, ou a correção já está aplicada", df)
 				}
-				return []github.ArquivoNovo{{Caminho: df, Conteudo: novo}}, "", nil
+				return []github.ArquivoNovo{{Caminho: df, Conteudo: novo}}, "O que muda:\n- " + strings.Join(feito, "\n- "), nil
 			})
 
 	case strings.HasPrefix(p.ID, "npm:"):
@@ -343,6 +354,21 @@ func (f *Fabrica) prDeArquivos(repo, alvo, titulo, corpo string, gerar func(dest
 		return resultadoCorrecao{}, err
 	}
 	destino := f.destinoPR(repo, info)
+	// com o PR da esteira aberto, a correção entra nele: é lá que a esteira roda e o merge leva tudo junto
+	if prE, _ := f.prEsteiraAberto(repo); prE != nil {
+		arqs, nota, err := gerar(branchEsteira)
+		if err != nil {
+			return resultadoCorrecao{}, err
+		}
+		msg := titulo + "\n\n" + corpo
+		if nota != "" {
+			msg += "\n\n" + nota
+		}
+		if _, err := f.GH.CommitarEmBranch(repo, branchEsteira, branchEsteira, msg+"\n\nCorreção automática do diagnóstico da Esteira QA.", arqs); err != nil {
+			return resultadoCorrecao{}, err
+		}
+		return resultadoCorrecao{Mensagem: fmt.Sprintf("Correção adicionada ao PR #%d da esteira; ela roda de novo lá.", prE.Numero), PR: prE}, nil
+	}
 	arqs, nota, err := gerar(destino)
 	if err != nil {
 		return resultadoCorrecao{}, err
