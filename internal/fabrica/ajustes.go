@@ -9,7 +9,7 @@ import (
 // ajustarZest corrige, com os arquivos reais do repositório, dois casos em que a saída do gerador
 // do ZEST quebra: job .NET rodando na raiz sem solução nem projeto lá, e cache do setup-node
 // apontando para um lockfile que não existe. Devolve o YAML e uma nota por ajuste feito.
-func ajustarZest(base string, arquivos map[string]bool) (string, []string) {
+func ajustarZest(base string, arquivos map[string]bool, ler func(string) string) (string, []string) {
 	var notas []string
 
 	// .NET: sem .sln/.slnx/.csproj na raiz, monta uma solução temporária com todos os projetos
@@ -25,7 +25,10 @@ func ajustarZest(base string, arquivos map[string]bool) (string, []string) {
         shell: bash
         run: |
           dotnet new sln -n esteira --force
-          git ls-files '*.csproj' '*.fsproj' '*.vbproj' | grep -vE '(^|/)(exemplos|examples|fixtures|testdata)/' | xargs -r dotnet sln esteira.sln* add
+          # um por um e na raiz da solução: em lote, o dotnet recusa pastas aninhadas (backend/src/...)
+          git ls-files '*.csproj' '*.fsproj' '*.vbproj' | grep -vE '(^|/)(exemplos|examples|fixtures|testdata)/' | while read -r p; do
+            dotnet sln esteira.sln* add --in-root "$p" || echo "::warning::não entrou na solução da esteira: $p"
+          done
 `+restore, 1)
 		notas = append(notas, ".NET: o repositório não tem solução na raiz; a esteira monta uma (esteira.sln) com todos os projetos antes de compilar.")
 	}
@@ -40,5 +43,128 @@ func ajustarZest(base string, arquivos map[string]bool) (string, []string) {
 		notas = append(notas, "Node: sem "+sub[2]+" no repositório; o cache de dependências daquele job foi desligado.")
 		return ""
 	})
+	base, n := ajustarContextoDocker(base, arquivos, ler)
+	return base, append(notas, n...)
+}
+
+var reDockerBuild = regexp.MustCompile(`(?m)^(\s+run: docker build .*-f )(\S+) (\S+)$`)
+
+// ajustarContextoDocker: o ZEST usa a pasta do Dockerfile como contexto do build. Quando o projeto
+// constrói de outro lugar (docker-compose com context, ou COPY de caminhos que só existem na raiz),
+// o build quebra com "not found". Aqui o contexto vem do compose ou dos próprios COPY.
+func ajustarContextoDocker(base string, arquivos map[string]bool, ler func(string) string) (string, []string) {
+	if ler == nil {
+		return base, nil
+	}
+	compose := contextosDoCompose(arquivos, ler)
+	var notas []string
+	base = reDockerBuild.ReplaceAllStringFunc(base, func(m string) string {
+		sub := reDockerBuild.FindStringSubmatch(m)
+		df, atual := path.Clean(sub[2]), path.Clean(sub[3])
+		certo := atual
+		if c, ok := compose[df]; ok {
+			certo = c
+		} else if fontes := fontesCopy(ler(df)); len(fontes) > 0 && !todasEm(atual, fontes, arquivos) && todasEm(".", fontes, arquivos) {
+			certo = "."
+		}
+		if certo == atual {
+			return m
+		}
+		notas = append(notas, "Imagem "+df+": o build usa "+certo+" como contexto (a pasta do Dockerfile não tem os arquivos que ele copia).")
+		return sub[1] + sub[2] + " " + certo
+	})
 	return base, notas
+}
+
+// contextosDoCompose lê os docker-compose do repositório: Dockerfile (caminho no repo) → contexto.
+func contextosDoCompose(arquivos map[string]bool, ler func(string) string) map[string]string {
+	out := map[string]string{}
+	for a := range arquivos {
+		nome := path.Base(a)
+		if !(strings.HasPrefix(nome, "docker-compose") || strings.HasPrefix(nome, "compose")) || !(strings.HasSuffix(nome, ".yml") || strings.HasSuffix(nome, ".yaml")) {
+			continue
+		}
+		dir := path.Dir(a)
+		ctx, df := "", ""
+		fechar := func() {
+			if ctx != "" && df != "" {
+				out[path.Clean(path.Join(dir, ctx, df))] = path.Clean(path.Join(dir, ctx))
+			}
+			ctx, df = "", ""
+		}
+		for _, l := range strings.Split(ler(a), "\n") {
+			t := strings.TrimSpace(l)
+			switch {
+			case strings.HasPrefix(t, "build:"):
+				fechar()
+				if v := strings.TrimSpace(strings.TrimPrefix(t, "build:")); v != "" && !strings.HasPrefix(v, "{") {
+					ctx, df = strings.Trim(v, `"'`), "Dockerfile"
+					fechar()
+				}
+			case strings.HasPrefix(t, "context:"):
+				ctx = strings.Trim(strings.TrimSpace(strings.TrimPrefix(t, "context:")), `"'`)
+			case strings.HasPrefix(t, "dockerfile:"):
+				df = strings.Trim(strings.TrimSpace(strings.TrimPrefix(t, "dockerfile:")), `"'`)
+			}
+			if ctx != "" && df != "" {
+				fechar()
+			}
+		}
+	}
+	return out
+}
+
+// fontesCopy devolve as origens dos COPY/ADD que vêm do contexto (sem --from, sem URL).
+func fontesCopy(df string) []string {
+	var out []string
+	for _, l := range strings.Split(df, "\n") {
+		campos := strings.Fields(l)
+		if len(campos) < 3 || !(strings.EqualFold(campos[0], "COPY") || strings.EqualFold(campos[0], "ADD")) || strings.HasPrefix(campos[1], "[") {
+			continue
+		}
+		var args []string
+		do := false
+		for _, c := range campos[1:] {
+			if strings.HasPrefix(c, "--from") {
+				do = true
+			}
+			if !strings.HasPrefix(c, "--") {
+				args = append(args, c)
+			}
+		}
+		if do || len(args) < 2 {
+			continue
+		}
+		for _, f := range args[:len(args)-1] {
+			if strings.Contains(f, "://") || strings.HasPrefix(f, "$") {
+				continue
+			}
+			if i := strings.IndexAny(f, "*?["); i >= 0 {
+				f = path.Dir(f[:i] + "x")
+			}
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// todasEm: cada origem existe (arquivo ou pasta) a partir de ctx.
+func todasEm(ctx string, fontes []string, arquivos map[string]bool) bool {
+	for _, f := range fontes {
+		alvo := path.Clean(path.Join(ctx, f))
+		if alvo == "." || arquivos[alvo] {
+			continue
+		}
+		achou := false
+		for a := range arquivos {
+			if strings.HasPrefix(a, alvo+"/") {
+				achou = true
+				break
+			}
+		}
+		if !achou {
+			return false
+		}
+	}
+	return true
 }

@@ -20,6 +20,9 @@ func TestRegras(t *testing.T) {
 	}{
 		{".NET", "MSBUILD : error MSB1003: Specify a project or solution file. The current", EsteiraVelha, true},
 		{"Promoção de ambiente (pe)", "fatal: could not read Username for 'https://github.com': No such device", EsteiraVelha, true},
+		{".NET", "Solution folder 'backend' already contains a project with the filename 'A.csproj'.", EsteiraVelha, true},
+		{"Imagem infrastructure/docker/api.Dockerfile", `#10 ERROR: failed to calculate checksum of ref x::y: "/backend/src": not found`, EsteiraVelha, true},
+		{"Testes (windows)", "Docker.DotNet.DockerImageNotFoundException : No such image: redis:7-alpine", EsteiraVelha, true},
 		{"Node ia", "##[error]Some specified paths were not resolved, unable to cache dependencies.", EsteiraVelha, true},
 		{"Imagem back/Dockerfile", logImagem, "imagem:back/Dockerfile", true},
 		{"Segurança do repositório", logFS, "npm:video/package-lock.json", true},

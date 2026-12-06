@@ -69,17 +69,23 @@ func AnalisarJob(job, link, log string) []Problema {
 	ls := Linhas(log)
 	var ps []Problema
 
-	velha := map[string]string{
-		"Specify a project or solution file":                      ".NET compilava na raiz do repositório, onde não há solução nem projeto.",
-		"could not read Username for 'https://github.com'":        "a promoção buscava as branches sem credencial e quebrava em repositório privado.",
-		"Some specified paths were not resolved, unable to cache": "o cache do Node apontava para um arquivo de dependências que não existe.",
-		"Not a valid object name origin/":                         "a promoção procurava um ambiente (dev ou hml) que ainda não existia.",
+	velha := [][2]string{ // na ordem: a primeira que bater explica o job
+		{"Specify a project or solution file", ".NET compilava na raiz do repositório, onde não há solução nem projeto."},
+		{"could not read Username for 'https://github.com'", "a promoção buscava as branches sem credencial e quebrava em repositório privado."},
+		{"Some specified paths were not resolved, unable to cache", "o cache do Node apontava para um arquivo de dependências que não existe."},
+		{"Not a valid object name origin/", "a promoção procurava um ambiente (dev ou hml) que ainda não existia."},
+		{"already contains a project with the filename", "a solução montada pela esteira recusou projetos em pastas aninhadas."},
+		{"failed to calculate checksum of ref", "o build da imagem usava a pasta do Dockerfile como contexto, e o Dockerfile copia arquivos de outra pasta (o docker-compose usa a raiz)."},
+		{"DockerImageNotFoundException", "testes de integração com Testcontainers rodaram no Windows, que não roda contêiner Linux; a versão atual roda esses projetos só no Linux."},
+		{"No such image:", "testes de integração com contêiner rodaram no Windows, que não roda contêiner Linux; a versão atual roda esses projetos só no Linux."},
 	}
-	for chave, causa := range velha {
+	for _, r := range velha {
+		chave, causa := r[0], r[1]
 		if strings.Contains(log, chave) {
 			ps = append(ps, Problema{ID: EsteiraVelha, Titulo: "Esteira gerada por uma versão antiga da fábrica",
 				Causa: "No job " + job + ", " + causa + " A versão atual da fábrica já corrige isso.",
 				Onde:  job, Link: link, Trecho: trecho(ls, chave), Auto: true, Acao: "Atualizar a esteira (abre PR)"})
+			break
 		}
 	}
 
@@ -153,6 +159,14 @@ func Juntar(ps []Problema) []Problema {
 			if !strings.Contains(out[i].Onde, p.Onde) {
 				out[i].Onde += ", " + p.Onde
 			}
+			if c := strings.TrimSuffix(p.Causa, " A versão atual da fábrica já corrige isso."); !strings.Contains(out[i].Causa, strings.TrimPrefix(c, "No job "+p.Onde+", ")) {
+				out[i].Causa = strings.TrimSuffix(out[i].Causa, " A versão atual da fábrica já corrige isso.") + " No job " + p.Onde + ", " + strings.TrimPrefix(c, "No job "+p.Onde+", ") + " A versão atual da fábrica já corrige isso."
+			}
+			for _, t := range p.Trecho {
+				if len(out[i].Trecho) < 8 {
+					out[i].Trecho = append(out[i].Trecho, t)
+				}
+			}
 			continue
 		}
 		visto[p.ID] = len(out)
@@ -216,4 +230,24 @@ func semScript(ls []string) []string {
 		}
 	}
 	return out
+}
+
+// ExplicarPortao: quando os testes fora do Linux falharam por ambiente (contêiner), o portão barrou por
+// isso e não por defeito do código. O card do portão passa a dizer.
+func ExplicarPortao(ps []Problema) {
+	ambiente := false
+	for _, p := range ps {
+		if p.ID == EsteiraVelha && strings.Contains(p.Onde, "Testes (") {
+			ambiente = true
+		}
+	}
+	if !ambiente {
+		return
+	}
+	for i := range ps {
+		if strings.HasPrefix(ps[i].ID, "portao:") {
+			ps[i].Causa = "Provavelmente não é defeito do código: as falhas vêm dos testes de contêiner rodando no Windows (veja o card da esteira). Atualize a esteira e o portão roda de novo; se ainda barrar, aí são falhas reais."
+			ps[i].Passos = []string{"Clique em Atualizar a esteira (card acima).", "Espere a esteira rodar no PR e diagnostique de novo."}
+		}
+	}
 }

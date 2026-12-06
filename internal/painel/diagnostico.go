@@ -66,6 +66,12 @@ func (f *Fabrica) diagnosticar(repo string) (*resultadoDiag, error) {
 	if err != nil {
 		return nil, err
 	}
+	pendente := false // PR da esteira aberto e ainda não mesclado: o ci.yml da branch padrão é o antigo
+	for _, x := range execs {
+		if x.Branch == branchEsteira {
+			pendente = true
+		}
+	}
 	visto := map[string]bool{}
 	for _, x := range execs {
 		if x.Status != "completed" || visto[x.Nome] || len(visto) >= 4 {
@@ -74,6 +80,13 @@ func (f *Fabrica) diagnosticar(repo string) (*resultadoDiag, error) {
 		visto[x.Nome] = true
 		d.Execucoes = append(d.Execucoes, x)
 		if x.Conclusao != "failure" {
+			continue
+		}
+		if pendente && x.Branch != branchEsteira && x.Caminho == ".github/workflows/ci.yml" {
+			ps = append(ps, diagnostico.Problema{ID: "ci-antigo", Titulo: "O CI antigo do repositório está vermelho",
+				Causa: "A falha em " + x.Branch + " é do workflow que já existia (" + x.Nome + "). O PR da esteira substitui esse arquivo: depois do merge dele, este CI deixa de existir.",
+				Onde:  x.Nome + " · " + x.Branch, Link: x.URL,
+				Passos: []string{"Deixe o PR da esteira ficar verde (use os botões acima, se houver).", "Faça o merge do PR da esteira: o CI antigo sai junto."}})
 			continue
 		}
 		jobs, err := f.GH.Jobs(repo, x.ID)
@@ -88,6 +101,18 @@ func (f *Fabrica) diagnosticar(repo string) (*resultadoDiag, error) {
 		}
 		lidos := 0
 		for _, j := range jobs {
+			// os testes rodam com "|| true" (o portão decide): um job de testes verde fora do Linux
+			// ainda pode esconder falha de ambiente, então ele também é lido
+			if j.Resultado == "success" && strings.HasPrefix(j.Nome, "Testes (") && j.Nome != "Testes (linux)" && lidos < 10 {
+				lidos++
+				log, _ := f.GH.LogJob(repo, j.ID)
+				for _, p := range diagnostico.AnalisarJob(j.Nome, j.URL, log) {
+					if p.ID == diagnostico.EsteiraVelha {
+						ps = append(ps, p)
+					}
+				}
+				continue
+			}
 			if j.Resultado != "failure" || lidos >= 10 || (j.Nome == "esteira-ok" && outros > 0) {
 				continue
 			}
@@ -106,6 +131,7 @@ func (f *Fabrica) diagnosticar(repo string) (*resultadoDiag, error) {
 		ps = append([]diagnostico.Problema{*p}, ps...)
 	}
 	d.Problemas = diagnostico.Juntar(ps)
+	diagnostico.ExplicarPortao(d.Problemas)
 	if d.Problemas == nil {
 		d.Problemas = []diagnostico.Problema{}
 	}

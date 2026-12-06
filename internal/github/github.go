@@ -369,6 +369,7 @@ type Execucao struct {
 	AtualizadaEm time.Time `json:"updated_at"`
 	URL          string    `json:"html_url"`
 	Titulo       string    `json:"display_title"`
+	Caminho      string    `json:"path"`
 	PRs          []struct {
 		Numero int `json:"number"`
 	} `json:"pull_requests"`
