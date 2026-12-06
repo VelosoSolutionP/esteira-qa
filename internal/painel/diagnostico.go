@@ -59,6 +59,12 @@ func (f *Fabrica) diagnostico(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *Fabrica) diagnosticar(repo string) (*resultadoDiag, error) {
+	return f.diagnosticarCom(repo, false)
+}
+
+// diagnosticarCom: soConcluidas ignora a execução que ainda roda (a correção precisa do último
+// resultado conhecido; senão a primeira correção de um lote dispara uma execução e esconde as demais).
+func (f *Fabrica) diagnosticarCom(repo string, soConcluidas bool) (*resultadoDiag, error) {
 	d := &resultadoDiag{Repo: repo, Verificado: time.Now(), Execucoes: []github.Execucao{}, Problemas: []diagnostico.Problema{}, logs: map[string]string{}}
 	var ps []diagnostico.Problema
 
@@ -83,6 +89,9 @@ func (f *Fabrica) diagnosticar(repo string) (*resultadoDiag, error) {
 				continue
 			}
 			chave += "#esteira"
+		}
+		if soConcluidas && x.Status != "completed" {
+			continue
 		}
 		if visto[chave] || len(visto) >= 4 {
 			continue
@@ -267,7 +276,7 @@ func (f *Fabrica) corrigir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// refaz o diagnóstico: só corrige o que ainda está quebrado, com o alvo que o servidor achou
-	d, err := f.diagnosticar(p.Repo)
+	d, err := f.diagnosticarCom(p.Repo, true)
 	if err != nil {
 		falhar(w, err)
 		return
@@ -292,6 +301,42 @@ func (f *Fabrica) corrigir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	responder(w, out)
+}
+
+type itemLote struct {
+	ID       string     `json:"id"`
+	Titulo   string     `json:"titulo"`
+	Ok       bool       `json:"ok"`
+	Mensagem string     `json:"mensagem"`
+	PR       *github.PR `json:"pr,omitempty"`
+}
+
+// corrigirTudo aplica, a partir de um diagnóstico só, todas as correções automáticas, na ordem certa.
+func (f *Fabrica) corrigirTudo(w http.ResponseWriter, r *http.Request) {
+	var p pedidoCorrecao
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&p); err != nil || !nomeRepo.MatchString(p.Repo) {
+		http.Error(w, "pedido inválido", http.StatusBadRequest)
+		return
+	}
+	d, err := f.diagnosticarCom(p.Repo, true)
+	if err != nil {
+		falhar(w, err)
+		return
+	}
+	out := []itemLote{}
+	for i := range d.Problemas {
+		pb := &d.Problemas[i]
+		if !pb.Auto {
+			continue
+		}
+		res, err := f.aplicar(r, d, pb)
+		it := itemLote{ID: pb.ID, Titulo: pb.Titulo, Ok: err == nil, Mensagem: res.Mensagem, PR: res.PR}
+		if err != nil {
+			it.Mensagem = err.Error()
+		}
+		out = append(out, it)
+	}
+	responder(w, map[string]any{"itens": out})
 }
 
 type resultadoCorrecao struct {
@@ -338,7 +383,7 @@ func (f *Fabrica) aplicar(r *http.Request, d *resultadoDiag, p *diagnostico.Prob
 		df := strings.TrimPrefix(p.ID, "imagem:")
 		var analise diagnostico.AnaliseImagem
 		for _, job := range strings.Split(p.Onde, ", ") {
-			if x := diagnostico.AnalisarImagem(d.logs[job]); x.OS+x.Base > 0 {
+			if x := diagnostico.AnalisarImagem(d.logs[job]); x.OS+x.Base+x.App > 0 {
 				analise = x
 			}
 		}
@@ -353,7 +398,24 @@ func (f *Fabrica) aplicar(r *http.Request, d *resultadoDiag, p *diagnostico.Prob
 				if !ok {
 					return nil, "", fmt.Errorf("não sei corrigir %s automaticamente: a imagem final usa npm/yarn em produção, ou a correção já está aplicada", df)
 				}
-				return []github.ArquivoNovo{{Caminho: df, Conteudo: novo}}, "O que muda:\n- " + strings.Join(feito, "\n- "), nil
+				arqs := []github.ArquivoNovo{{Caminho: df, Conteudo: novo}}
+				if strings.Contains(novo, "npm prune --omit=dev") {
+					// ferramenta que a subida usa (ex.: prisma migrate) não pode sumir na poda: vira dependência de produção.
+					// O package.json vem do estado mais novo (o PR da esteira pode ter a correção de dependências).
+					ref := destino
+					if pr, _ := f.prEsteiraAberto(repo); pr != nil {
+						ref = branchEsteira
+					}
+					mais, msg, err := f.moverParaProducao(r.Context(), repo, path.Dir(df), ref, diagnostico.FerramentasDaSubida(novo))
+					if err != nil {
+						return nil, "", err
+					}
+					arqs = append(arqs, mais...)
+					if msg != "" {
+						feito = append(feito, msg)
+					}
+				}
+				return arqs, "O que muda:\n- " + strings.Join(feito, "\n- "), nil
 			})
 
 	case strings.HasPrefix(p.ID, "npm:"):
@@ -715,4 +777,71 @@ func chaves[V any](m map[string]V) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// moverParaProducao passa para "dependencies" as ferramentas de desenvolvimento que a imagem usa ao subir.
+func (f *Fabrica) moverParaProducao(ctx context.Context, repo, dir, ref string, ferramentas []string) ([]github.ArquivoNovo, string, error) {
+	pkgCaminho, lockCaminho := path.Join(dir, "package.json"), path.Join(dir, "package-lock.json")
+	pkg, err := f.GH.Arquivo(repo, pkgCaminho, ref)
+	if err != nil || pkg == nil {
+		return nil, "", fmt.Errorf("não achei %s em %s", pkgCaminho, ref)
+	}
+	var pj struct {
+		Dev map[string]string `json:"devDependencies"`
+	}
+	_ = json.Unmarshal(pkg, &pj)
+	var mover []string
+	for _, t := range ferramentas {
+		if _, ok := pj.Dev[t]; ok && reNomeNpm.MatchString(t) {
+			mover = append(mover, t)
+		}
+	}
+	if len(mover) == 0 {
+		return nil, "", nil
+	}
+	lock, err := f.GH.Arquivo(repo, lockCaminho, ref)
+	if err != nil || lock == nil {
+		return nil, "", fmt.Errorf("não achei %s em %s", lockCaminho, ref)
+	}
+	tmp, err := os.MkdirTemp("", "eqa-pkg-")
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	if err := os.WriteFile(filepath.Join(tmp, "package.json"), pkg, 0o600); err != nil {
+		return nil, "", err
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "package-lock.json"), lock, 0o600); err != nil {
+		return nil, "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+	defer cancel()
+	rodar := func(args ...string) error {
+		// #nosec G204 -- sem shell; nomes validados por reNomeNpm, versões vindas do próprio package.json
+		cmd := exec.CommandContext(ctx, "npm", args...)
+		cmd.Dir = tmp
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("npm %s: %v: %s", args[0], err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	for _, t := range mover {
+		v := pj.Dev[t]
+		if strings.ContainsAny(v, " \n\t") {
+			return nil, "", fmt.Errorf("versão estranha de %s no package.json", t)
+		}
+		if err := rodar("pkg", "set", "dependencies."+t+"="+v); err != nil {
+			return nil, "", err
+		}
+		if err := rodar("pkg", "delete", "devDependencies."+t); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := rodar("install", "--package-lock-only", "--ignore-scripts", "--no-fund", "--no-audit"); err != nil {
+		return nil, "", err
+	}
+	novoPkg, _ := os.ReadFile(filepath.Join(tmp, "package.json"))       // #nosec G304 -- pasta temporária nossa
+	novoLock, _ := os.ReadFile(filepath.Join(tmp, "package-lock.json")) // #nosec G304 -- pasta temporária nossa
+	return []github.ArquivoNovo{{Caminho: pkgCaminho, Conteudo: string(novoPkg)}, {Caminho: lockCaminho, Conteudo: string(novoLock)}},
+		"`" + strings.Join(mover, "`, `") + "` passa(m) para as dependências de produção: a imagem usa ao subir (ex.: migrations) e a poda não pode tirar", nil
 }

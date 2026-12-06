@@ -96,6 +96,32 @@ func CorrigirImagem(conteudo string, a AnaliseImagem) (string, []string, bool) {
 		}
 	}
 
+	// dependências de desenvolvimento copiadas para a imagem final: poda com npm prune (precisa do
+	// package.json/lock na imagem final; o npm sai depois, na remoção abaixo)
+	if a.App > 0 && !strings.Contains(conteudo, "npm prune") {
+		iMod, temPkg := -1, false
+		for i, l := range final {
+			u := strings.ToUpper(strings.TrimSpace(l))
+			if strings.HasPrefix(u, "COPY") && strings.Contains(l, "node_modules") {
+				iMod = i
+			}
+			if strings.HasPrefix(u, "COPY") && strings.Contains(l, "package") && strings.Contains(l, ".json") {
+				temPkg = true
+			}
+		}
+		userAntes := false
+		for i := 0; i <= iMod && iMod >= 0; i++ {
+			u := strings.Fields(strings.TrimSpace(final[i]))
+			if len(u) > 1 && strings.EqualFold(u[0], "USER") && u[1] != "root" && u[1] != "0" {
+				userAntes = true
+			}
+		}
+		if iMod >= 0 && temPkg && !userAntes {
+			final = append(final[:iMod+1], append([]string{"RUN npm prune --omit=dev --no-audit --no-fund"}, final[iMod+1:]...)...)
+			feito = append(feito, "a imagem final fica só com as dependências de produção (npm prune --omit=dev): ferramentas de desenvolvimento como typescript, tsx e vitest não vão para produção")
+		}
+	}
+
 	depois := -1 // posição (em final) depois da qual entra a remoção do npm; -1 = logo após o FROM
 	var tiraNpm string
 	if a.Base > 0 && !strings.Contains(conteudo, "/usr/local/lib/node_modules/npm") {
@@ -171,4 +197,32 @@ func CorrigirImagem(conteudo string, a AnaliseImagem) (string, []string, bool) {
 		}
 	}
 	return strings.Join(novo, "\n"), feito, true
+}
+
+var reBinLocal = regexp.MustCompile(`(?:\./)?node_modules/\.bin/([a-z0-9][a-z0-9._-]*)`)
+
+// FerramentasDaSubida: binários do projeto que o comando de subida (CMD/ENTRYPOINT) da imagem final usa.
+func FerramentasDaSubida(conteudo string) []string {
+	ls := strings.Split(conteudo, "\n")
+	ultimo := 0
+	for i, l := range ls {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(l)), "FROM ") {
+			ultimo = i
+		}
+	}
+	visto := map[string]bool{}
+	var out []string
+	for _, l := range ls[ultimo:] {
+		u := strings.ToUpper(strings.TrimSpace(l))
+		if !strings.HasPrefix(u, "CMD") && !strings.HasPrefix(u, "ENTRYPOINT") {
+			continue
+		}
+		for _, m := range append(reBinLocal.FindAllStringSubmatch(l, -1), reNpx.FindAllStringSubmatch(l, -1)...) {
+			if !visto[m[1]] {
+				visto[m[1]] = true
+				out = append(out, m[1])
+			}
+		}
+	}
+	return out
 }

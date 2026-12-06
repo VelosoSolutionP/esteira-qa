@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { conectarVercel, corrigir } from "./acoes";
+import { conectarVercel, corrigir, corrigirTudo } from "./acoes";
 
 export function BotaoCorrigir({ repo, id, rotulo }: { repo: string; id: string; rotulo: string }) {
   const [pendente, iniciar] = useTransition();
@@ -41,38 +41,37 @@ export function BotaoCorrigir({ repo, id, rotulo }: { repo: string; id: string; 
 
 export function BotaoCorrigirTodos({ repo, problemas }: { repo: string; problemas: { id: string; titulo: string }[] }) {
   const [pendente, iniciar] = useTransition();
-  const [resultados, setResultados] = useState<{ id: string; titulo: string; ok: boolean; texto: string; link?: string }[]>([]);
-  const [andamento, setAndamento] = useState(0);
-  const habilitado = Boolean(repo) && problemas.length > 0;
+  const [resultados, setResultados] = useState<{ id: string; titulo: string; ok: boolean; texto: string; link?: string }[] | null>(null);
   const router = useRouter();
+  const habilitado = Boolean(repo) && problemas.length > 0;
 
   return (
     <div className="flex flex-wrap items-center gap-3">
       <button
         className="botao-pri"
         type="button"
-        disabled={!habilitado || pendente || resultados.length > 0}
-        title={!habilitado ? "Diagnostique um repositório com correções automáticas" : undefined}
+        disabled={!habilitado || pendente}
+        title={!habilitado ? "Nada com correção automática neste repositório" : undefined}
         onClick={() =>
           iniciar(async () => {
-            setResultados([]);
-            for (const [i, problema] of problemas.entries()) {
-              setAndamento(i + 1);
-              const r = await corrigir(repo, problema.id);
-              setResultados((anteriores) => [
-                ...anteriores,
-                r.ok
-                  ? { id: problema.id, titulo: problema.titulo, ok: true, texto: r.dados.mensagem, link: r.dados.pr?.html_url }
-                  : { id: problema.id, titulo: problema.titulo, ok: false, texto: r.erro },
-              ]);
+            setResultados(null);
+            const r = await corrigirTudo(repo);
+            if (!r.ok) {
+              setResultados([{ id: "erro", titulo: "Corrigir", ok: false, texto: r.erro }]);
+              return;
             }
-            setTimeout(() => router.refresh(), 4000);
+            setResultados(
+              r.itens.length
+                ? r.itens.map((i) => ({ id: i.id, titulo: i.titulo, ok: i.ok, texto: i.mensagem, link: i.pr?.html_url }))
+                : [{ id: "nada", titulo: "Corrigir", ok: true, texto: "nada com correção automática no último resultado" }],
+            );
+            setTimeout(() => router.refresh(), 5000);
           })
         }
       >
-        {pendente ? `Corrigindo ${andamento}/${problemas.length}…` : resultados.length ? `Concluído ${resultados.filter((r) => r.ok).length}/${problemas.length}` : "Corrigir"}
+        {pendente ? `Corrigindo ${problemas.length} problema(s)…` : `Corrigir tudo (${problemas.length})`}
       </button>
-      {resultados.length > 0 && (
+      {resultados && (
         <ul className="w-full space-y-1 text-sm">
           {resultados.map((r) => (
             <li key={r.id} className={r.ok ? "text-[#3fcf8e]" : "text-[#f08a5d]"}>

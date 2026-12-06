@@ -77,6 +77,8 @@ func AnalisarJob(job, link, log string) []Problema {
 		{"already contains a project with the filename", "a solução montada pela esteira recusou projetos em pastas aninhadas."},
 		{"failed to calculate checksum of ref", "o build da imagem usava a pasta do Dockerfile como contexto, e o Dockerfile copia arquivos de outra pasta (o docker-compose usa a raiz)."},
 		{"DockerImageNotFoundException", "testes de integração com Testcontainers rodaram no Windows, que não roda contêiner Linux; a versão atual roda esses projetos só no Linux."},
+		{"generated/prisma/client.js' or its corresponding type declarations", "o build do Node rodou sem gerar o client do Prisma (ele é gerado no build e não fica no repositório)."},
+		{"@prisma/client did not initialize yet", "os testes do Node rodaram sem gerar o client do Prisma."},
 		{"No such image:", "testes de integração com contêiner rodaram no Windows, que não roda contêiner Linux; a versão atual roda esses projetos só no Linux."},
 	}
 	for _, r := range velha {
@@ -113,9 +115,7 @@ func AnalisarJob(job, link, log string) []Problema {
 			p := Problema{ID: "imagem:" + dockerfile, Titulo: "Imagem Docker com " + strconv.Itoa(total) + " vulnerabilidade(s) alta(s) ou crítica(s) corrigíveis",
 				Causa: "Em " + dockerfile + ": " + strings.Join(partes, "; ") + ".",
 				Onde:  job, Link: link, Trecho: trecho(ls, "│ HIGH", "│ CRITICAL", "Total: ")}
-			if a.OS > 0 || a.Base > 0 {
-				p.Auto, p.Acao = true, "Corrigir a imagem"
-			}
+			p.Auto, p.Acao = true, "Corrigir a imagem"
 			if a.App > 0 {
 				p.Passos = []string{
 					"Dependências do app com vulnerabilidade: use a correção do package-lock (card \"Dependências npm\"), se aparecer.",

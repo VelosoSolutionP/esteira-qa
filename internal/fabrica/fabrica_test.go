@@ -239,3 +239,21 @@ func TestTestcontainersSoNoLinux(t *testing.T) {
 		}
 	}
 }
+
+func TestPrismaGenerate(t *testing.T) {
+	base := "jobs:\n  node-backend:\n    name: Node backend\n    defaults:\n      run:\n        working-directory: backend\n    steps:\n      - name: Dependências\n        run: npm ci\n      - name: Build\n        run: npm run build\n\n  node-frontend:\n    defaults:\n      run:\n        working-directory: frontend\n    steps:\n      - name: Dependências\n        run: npm ci\n"
+	arqs := map[string]bool{"backend/package.json": true, "backend/prisma/schema.prisma": true, "frontend/package.json": true}
+	ler := func(p string) string {
+		if p == "backend/package.json" {
+			return `{"devDependencies":{"prisma":"^7"}}`
+		}
+		return `{}`
+	}
+	got, notas := prismaGenerate(base, nil, arqs, ler)
+	if strings.Count(got, "npx prisma generate") != 1 || len(notas) != 1 || !strings.Contains(got, "node-frontend:") {
+		t.Fatalf("prisma:\n%s\n%v", got, notas)
+	}
+	if strings.Index(got, "npx prisma generate") > strings.Index(got, "node-frontend") {
+		t.Fatal("entrou no job errado")
+	}
+}

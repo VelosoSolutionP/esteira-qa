@@ -211,6 +211,9 @@ func (c *Cliente) CommitarEmBranch(nome, base, branch, mensagem string, arqs []A
 	if err := c.req("POST", "/repos/"+nome+"/git/trees", map[string]any{"base_tree": commitBase.Tree.Sha, "tree": itens}, &arvore); err != nil {
 		return "", err
 	}
+	if arvore.Sha == commitBase.Tree.Sha && base == branch {
+		return baseSha, nil // nada muda: sem commit vazio (que só dispararia a esteira de novo)
+	}
 	var novo struct {
 		Sha string `json:"sha"`
 	}

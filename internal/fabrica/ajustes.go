@@ -40,6 +40,9 @@ func ajustarZest(base string, arquivos map[string]bool, ler func(string) string)
 		notas = append(notas, "Trivy: barra só vulnerabilidade alta ou crítica que já tem versão corrigida (--ignore-unfixed); as sem correção publicada não travam o merge.")
 	}
 
+	// Prisma: o client é gerado no build (não fica no repositório); sem ele o typecheck/build do job Node quebra
+	base, notas = prismaGenerate(base, notas, arquivos, ler)
+
 	// Node: cache-dependency-path para lockfile inexistente derruba o setup-node
 	re := regexp.MustCompile(`(?m)^(\s+)cache: \S+\n\s+cache-dependency-path: (\S+)\n`)
 	base = re.ReplaceAllStringFunc(base, func(m string) string {
@@ -174,4 +177,51 @@ func todasEm(ctx string, fontes []string, arquivos map[string]bool) bool {
 		}
 	}
 	return true
+}
+
+var reJobNode = regexp.MustCompile(`(?m)^  ([a-z0-9-]+):\n`)
+
+func prismaGenerate(base string, notas []string, arquivos map[string]bool, ler func(string) string) (string, []string) {
+	const ci = "      - name: Dependências\n        run: npm ci\n"
+	idx := reJobNode.FindAllStringIndex(base, -1)
+	var b strings.Builder
+	ultimo := 0
+	for i, m := range idx {
+		fim := len(base)
+		if i+1 < len(idx) {
+			fim = idx[i+1][0]
+		}
+		bloco := base[m[0]:fim]
+		if !strings.Contains(bloco, ci) || strings.Contains(bloco, "prisma generate") {
+			continue
+		}
+		dir := "."
+		if w := regexp.MustCompile(`working-directory: (\S+)`).FindStringSubmatch(bloco); w != nil {
+			dir = w[1]
+		}
+		pj := ler(path.Join(dir, "package.json"))
+		if !strings.Contains(pj, `"prisma"`) && !strings.Contains(pj, `"@prisma/client"`) {
+			continue
+		}
+		temSchema := false
+		for a := range arquivos {
+			if (dir == "." || strings.HasPrefix(a, dir+"/")) && strings.HasSuffix(a, ".prisma") {
+				temSchema = true
+			}
+		}
+		if !temSchema {
+			continue
+		}
+		novo := strings.Replace(bloco, ci, ci+`      - name: Prisma (gera o client, como o build da imagem)
+        run: npx prisma generate
+        env:
+          DATABASE_URL: postgresql://build:build@localhost:5432/build
+`, 1)
+		b.WriteString(base[ultimo:m[0]])
+		b.WriteString(novo)
+		ultimo = fim
+		notas = append(notas, "Prisma em "+dir+": a esteira gera o client antes dos testes e do build (ele não fica no repositório).")
+	}
+	b.WriteString(base[ultimo:])
+	return b.String(), notas
 }
