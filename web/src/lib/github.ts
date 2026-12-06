@@ -131,7 +131,8 @@ export interface Problema {
 export interface Diagnostico {
   repo: string;
   verificado: string;
-  execucoes: { id: number; name: string; head_branch: string; conclusion: string; html_url: string; display_title: string; created_at: string }[];
+  execucoes: { id: number; name: string; head_branch: string; status: string; conclusion: string; html_url: string; display_title: string; created_at: string }[];
+  rodando: number;
   deploy?: { vistos: number; falhos: number; estado: string; descricao: string; url: string; ambiente: string; semSucesso: boolean };
   problemas: Problema[];
 }

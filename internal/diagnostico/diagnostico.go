@@ -84,7 +84,7 @@ func AnalisarJob(job, link, log string) []Problema {
 		if strings.Contains(log, chave) {
 			ps = append(ps, Problema{ID: EsteiraVelha, Titulo: "Esteira gerada por uma versão antiga da fábrica",
 				Causa: "No job " + job + ", " + causa + " A versão atual da fábrica já corrige isso.",
-				Onde:  job, Link: link, Trecho: trecho(ls, chave), Auto: true, Acao: "Atualizar a esteira (abre PR)"})
+				Onde:  job, Link: link, Trecho: trecho(ls, chave), Auto: true, Acao: "Atualizar a esteira"})
 			break
 		}
 	}
@@ -93,7 +93,7 @@ func AnalisarJob(job, link, log string) []Problema {
 	if strings.Contains(log, "aquasec/trivy") && strings.Contains(log, "--severity HIGH,CRITICAL --exit-code") && !strings.Contains(log, "--ignore-unfixed") && reTotal.MatchString(log) {
 		ps = append(ps, Problema{ID: EsteiraVelha, Titulo: "Esteira gerada por uma versão antiga da fábrica",
 			Causa: "No job " + job + ", o Trivy barra também vulnerabilidade sem correção publicada, que ninguém consegue resolver. A versão atual da fábrica só barra o que tem versão corrigida (--ignore-unfixed).",
-			Onde:  job, Link: link, Auto: true, Acao: "Atualizar a esteira (abre PR)"})
+			Onde:  job, Link: link, Auto: true, Acao: "Atualizar a esteira"})
 	}
 
 	if dockerfile, ok := strings.CutPrefix(job, "Imagem "); ok && reTotal.MatchString(log) {
@@ -114,7 +114,7 @@ func AnalisarJob(job, link, log string) []Problema {
 				Causa: "Em " + dockerfile + ": " + strings.Join(partes, "; ") + ".",
 				Onde:  job, Link: link, Trecho: trecho(ls, "│ HIGH", "│ CRITICAL", "Total: ")}
 			if a.OS > 0 || a.Base > 0 {
-				p.Auto, p.Acao = true, "Corrigir a imagem (abre PR)"
+				p.Auto, p.Acao = true, "Corrigir a imagem"
 			}
 			if a.App > 0 {
 				p.Passos = []string{
@@ -157,7 +157,7 @@ func npm(lock, n, job, link string, ls []string) Problema {
 	return Problema{ID: "npm:" + lock, Titulo: "Dependências npm com " + qt,
 		Causa: lock + " fixa versões de pacotes com falhas de segurança conhecidas que já têm versão corrigida.",
 		Onde:  job, Link: link, Trecho: trecho(ls, "│ HIGH", "│ CRITICAL", "Severity: high", "Severity: critical", "vulnerabilit"), Auto: true,
-		Acao: "Corrigir com npm audit fix (abre PR)"}
+		Acao: "Corrigir as dependências"}
 }
 
 func ultimosErros(ls []string) []string {

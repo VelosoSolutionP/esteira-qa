@@ -37,6 +37,7 @@ type resultadoDiag struct {
 	Execucoes  []github.Execucao      `json:"execucoes"`
 	Deploy     *resumoDeploy          `json:"deploy,omitempty"`
 	Problemas  []diagnostico.Problema `json:"problemas"`
+	Rodando    int                    `json:"rodando"`
 
 	logs      map[string]string // job → log, para a correção que precisa ler o log de novo
 	ref       string            // ref do último deploy
@@ -83,10 +84,16 @@ func (f *Fabrica) diagnosticar(repo string) (*resultadoDiag, error) {
 			}
 			chave += "#esteira"
 		}
-		if x.Status != "completed" || visto[chave] || len(visto) >= 4 {
+		if visto[chave] || len(visto) >= 4 {
 			continue
 		}
 		visto[chave] = true
+		// a mais recente ainda roda (ex.: depois de uma correção): o resultado antigo já não vale
+		if x.Status != "completed" {
+			d.Execucoes = append(d.Execucoes, x)
+			d.Rodando++
+			continue
+		}
 		d.Execucoes = append(d.Execucoes, x)
 		if x.Conclusao != "failure" {
 			continue
@@ -147,6 +154,19 @@ func (f *Fabrica) diagnosticar(repo string) (*resultadoDiag, error) {
 		ps = append([]diagnostico.Problema{*p}, ps...)
 	}
 	d.Problemas = diagnostico.Juntar(ps)
+	// imagem que quebrou no build com dependência npm vulnerável no mesmo repositório: é efeito das dependências
+	temNpm := false
+	for _, p := range d.Problemas {
+		if strings.HasPrefix(p.ID, "npm:") && p.Auto {
+			temNpm = true
+		}
+	}
+	for i, p := range d.Problemas {
+		if temNpm && strings.HasPrefix(p.ID, "falha:Imagem ") {
+			d.Problemas[i].Titulo = "A imagem não compila com as dependências atuais"
+			d.Problemas[i].Causa = "O build da imagem quebrou instalando ou usando as dependências npm (linhas abaixo). Corrija primeiro as dependências (card acima): a imagem é reconstruída na mesma esteira."
+		}
+	}
 	// ordem do "Corrigir": primeiro a esteira nova (ela reescreve o ci.yml), por último o merge
 	peso := func(id string) int {
 		switch id {
@@ -356,7 +376,9 @@ func (f *Fabrica) prDeArquivos(repo, alvo, titulo, corpo string, gerar func(dest
 	destino := f.destinoPR(repo, info)
 	// com o PR da esteira aberto, a correção entra nele: é lá que a esteira roda e o merge leva tudo junto
 	if prE, _ := f.prEsteiraAberto(repo); prE != nil {
-		arqs, nota, err := gerar(branchEsteira)
+		// parte sempre do arquivo original do projeto (o PR da esteira só tem a esteira e as correções):
+		// refazer a correção substitui uma tentativa anterior em vez de empilhar sobre ela
+		arqs, nota, err := gerar(destino)
 		if err != nil {
 			return resultadoCorrecao{}, err
 		}
@@ -416,7 +438,7 @@ func (f *Fabrica) npmAuditFix(ctx context.Context, repo, lock, destino string) (
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
 	npm := func(args ...string) []byte {
-		// #nosec G204 -- sem shell; os únicos argumentos variáveis são nome@versão validados por rePacoteNpm
+		// #nosec G204 -- sem shell; argumentos fixos
 		cmd := exec.CommandContext(ctx, "npm", append(args, "--package-lock-only", "--ignore-scripts", "--no-fund")...)
 		cmd.Dir = tmp
 		out, _ := cmd.Output() // npm sai com 1 quando ainda sobra vulnerabilidade; o que importa são os arquivos
@@ -429,36 +451,45 @@ func (f *Fabrica) npmAuditFix(ctx context.Context, repo, lock, destino string) (
 
 	npm("audit", "fix")
 	nota := ""
-	if bytes.Equal(antes, ler("package-lock.json")) {
-		var rel struct {
-			Vulns map[string]struct {
-				Severidade string          `json:"severity"`
-				Conserto   json.RawMessage `json:"fixAvailable"`
-			} `json:"vulnerabilities"`
+	if restam := f.vulnsAltas(npm); len(restam) > 0 {
+		// o que sobra costuma ser dependência indireta presa por um pacote do projeto (ex.: effect dentro do prisma).
+		// Em vez de subir o pacote do projeto de versão maior (que quebra a API), força só a dependência
+		// indireta para a versão corrigida com "overrides" do npm.
+		var pj0 struct {
+			Deps map[string]string `json:"dependencies"`
 		}
-		_ = json.Unmarshal(npm("audit", "--json"), &rel)
-		alvos := map[string]bool{}
-		for _, v := range rel.Vulns {
-			var c struct {
-				Nome   string `json:"name"`
-				Versao string `json:"version"`
-				Maior  bool   `json:"isSemVerMajor"`
+		_ = json.Unmarshal(pkg, &pj0)
+		ov := map[string]string{}
+		for nome, faixa := range restam {
+			if _, direta := pj0.Deps[nome]; direta {
+				continue // pacote do próprio projeto: o override conflitaria com a versão declarada
 			}
-			if (v.Severidade == "high" || v.Severidade == "critical") && json.Unmarshal(v.Conserto, &c) == nil && c.Maior && rePacoteNpm.MatchString(c.Nome+"@"+c.Versao) {
-				alvos[c.Nome+"@"+c.Versao] = true
+			if v := f.versaoCorrigida(ctx, tmp, nome, faixa); v != "" {
+				ov[nome] = "^" + v
 			}
 		}
-		if len(alvos) == 0 {
-			return nil, "", errors.New("o npm não tem conserto para essas vulnerabilidades (nenhuma versão corrigida publicada): troque o pacote à mão")
+		if len(ov) == 0 {
+			return nil, "", fmt.Errorf("sem versão corrigida publicada para %s: troque o pacote à mão", strings.Join(chaves(restam), ", "))
 		}
+		// npm pkg set mantém a ordem e a formatação do package.json do projeto
 		var lista []string
-		for a := range alvos {
-			lista = append(lista, a)
+		args := []string{"pkg", "set"}
+		for _, n := range chaves(ov) {
+			lista = append(lista, n+" "+ov[n])
+			args = append(args, "overrides."+n+"="+ov[n])
 		}
-		sort.Strings(lista)
-		npm(append([]string{"install"}, lista...)...)
-		nota = "⚠️ **Versão maior:** a correção segura não bastava, então este PR sobe " + "`" + strings.Join(lista, "`, `") + "`" +
-			". Pode haver mudança de API: confira o changelog e o resultado da esteira antes do merge."
+		// #nosec G204 -- sem shell; nomes e versões validados por reNomeNpm/reVersaoNpm
+		set := exec.CommandContext(ctx, "npm", args...)
+		set.Dir = tmp
+		if out, err := set.CombinedOutput(); err != nil {
+			return nil, "", fmt.Errorf("npm pkg set: %v: %s", err, strings.TrimSpace(string(out)))
+		}
+		npm("install")
+		if ainda := f.vulnsAltas(npm); len(ainda) > 0 {
+			return nil, "", fmt.Errorf("mesmo forçando as versões corrigidas, sobra vulnerabilidade em %s: precisa de atualização à mão", strings.Join(chaves(ainda), ", "))
+		}
+		nota = "**Dependências indiretas forçadas para a versão corrigida** (`overrides` no package.json), sem trocar a versão dos pacotes do projeto: `" +
+			strings.Join(lista, "`, `") + "`. A esteira deste PR compila e testa com elas antes do merge."
 	}
 	depois := ler("package-lock.json")
 	if bytes.Equal(antes, depois) || len(depois) == 0 {
@@ -530,9 +561,6 @@ func (f *Fabrica) tokenVercel() string {
 	}
 	return f.Vercel
 }
-
-// rePacoteNpm: nome@versão como o registro do npm aceita (nunca começa com "-", então não vira opção).
-var rePacoteNpm = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*@[0-9A-Za-z][0-9A-Za-z.+-]*$`)
 
 var reTokenVercel = regexp.MustCompile(`^[A-Za-z0-9_-]{16,200}$`)
 
@@ -608,4 +636,83 @@ func (f *Fabrica) prEsteiraAberto(repo string) (*github.PR, bool) {
 		return pr, false
 	}
 	return nil, false
+}
+
+// vulnsAltas devolve os pacotes com vulnerabilidade alta/crítica própria (não só "depende de outro
+// vulnerável") nas dependências de produção, com a faixa vulnerável de cada um.
+func (f *Fabrica) vulnsAltas(npm func(args ...string) []byte) map[string]string {
+	var rel struct {
+		Vulns map[string]struct {
+			Severidade string            `json:"severity"`
+			Via        []json.RawMessage `json:"via"`
+		} `json:"vulnerabilities"`
+	}
+	_ = json.Unmarshal(npm("audit", "--omit=dev", "--json"), &rel)
+	out := map[string]string{}
+	for nome, v := range rel.Vulns {
+		for _, via := range v.Via {
+			var adv struct {
+				Severidade string `json:"severity"`
+				Faixa      string `json:"range"`
+			}
+			if json.Unmarshal(via, &adv) != nil || adv.Faixa == "" {
+				continue // via em texto: só depende de outro pacote vulnerável
+			}
+			if adv.Severidade == "high" || adv.Severidade == "critical" {
+				out[nome] = adv.Faixa
+			}
+		}
+	}
+	return out
+}
+
+var (
+	reNomeNpm   = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$`)
+	reVersaoNpm = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$`)
+	reTeto      = regexp.MustCompile(`(<=?)\s*([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*)\s*$`)
+)
+
+// versaoCorrigida acha a menor versão publicada acima da faixa vulnerável ("<8.0.0", "<=3.22.0").
+func (f *Fabrica) versaoCorrigida(ctx context.Context, dir, nome, faixa string) string {
+	if i := strings.LastIndex(faixa, "||"); i >= 0 {
+		faixa = faixa[i+2:]
+	}
+	m := reTeto.FindStringSubmatch(faixa)
+	if m == nil || !reNomeNpm.MatchString(nome) || !reVersaoNpm.MatchString(m[2]) {
+		return ""
+	}
+	op := ">="
+	if m[1] == "<=" {
+		op = ">"
+	}
+	// #nosec G204 -- sem shell; nome e versão validados pelas expressões acima
+	cmd := exec.CommandContext(ctx, "npm", "view", nome+"@"+op+m[2], "version", "--json")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	var lista []string
+	if json.Unmarshal(out, &lista) != nil {
+		var uma string
+		if json.Unmarshal(out, &uma) != nil {
+			return ""
+		}
+		lista = []string{uma}
+	}
+	for _, v := range lista { // o npm lista em ordem crescente
+		if reVersaoNpm.MatchString(v) && !strings.Contains(v, "-") {
+			return v
+		}
+	}
+	return ""
+}
+
+func chaves[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
