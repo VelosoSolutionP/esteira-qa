@@ -171,7 +171,9 @@ func montarPasta(ctx context.Context, p Pedido, dir string, arquivos map[string]
 		if err := cmd.Run(); err != nil {
 			e.Avisos = append(e.Avisos, "Gerador do ZEST falhou ("+strings.TrimSpace(errb.String())+"): a esteira sai sem a base de build e segurança.")
 		} else if jobsDe(out.String()) != nil {
-			base = out.String()
+			var notas []string
+			base, notas = ajustarZest(out.String(), arquivos)
+			e.Avisos = append(e.Avisos, notas...)
 		}
 	} else {
 		e.Avisos = append(e.Avisos, "Gerador do ZEST não configurado no servidor: a esteira sai sem a base de build e segurança.")
@@ -315,7 +317,7 @@ func completar(base string, e *Esteira, p Pedido, rs []Receita, ra repoArqs) str
       - name: pe esteira conferir
         run: |
           rm -rf _pe
-          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          # o checkout com fetch-depth: 0 já trouxe todas as branches (e funciona em repositório privado)
           # só os ambientes que já existem (na primeira esteira, dev e hml ainda não foram criados)
           amb=""
           for a in %[5]s; do
