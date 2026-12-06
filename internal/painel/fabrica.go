@@ -95,6 +95,7 @@ func (f *Fabrica) repos(w http.ResponseWriter, _ *http.Request) {
 		URL        string `json:"url"`
 		Padrao     string `json:"padrao"`
 		Esteira    bool   `json:"esteira"`
+		Travavel   bool   `json:"travavel"` // dica rápida (público); a prévia confere no GitHub
 		Avatar     string `json:"avatar"`
 	}
 	out := []item{}
@@ -103,7 +104,7 @@ func (f *Fabrica) repos(w http.ResponseWriter, _ *http.Request) {
 			continue
 		}
 		out = append(out, item{r.NomeCompleto, r.Descricao, r.Linguagem, r.Privado, r.Permissoes.Admin, r.Permissoes.Push,
-			r.AtualizadoEm.Format("2006-01-02T15:04:05Z"), r.URL, r.BranchPadrao, criadas[r.NomeCompleto], r.Dono.Avatar})
+			r.AtualizadoEm.Format("2006-01-02T15:04:05Z"), r.URL, r.BranchPadrao, criadas[r.NomeCompleto], !r.Privado, r.Dono.Avatar})
 	}
 	responder(w, out)
 }
@@ -162,8 +163,27 @@ func (f *Fabrica) montar(r *http.Request, ped pedidoEsteira) (*fabrica.Esteira, 
 		return nil, info, err
 	}
 	e, err := fabrica.Montar(r.Context(), fabrica.Pedido{Repo: repo, Tarball: tgz, Zest: f.Zest, EqaCommit: eqa,
-		PeCommit: pe, PeRepo: f.PeRepo, Ambientes: f.Ambientes, Sistemas: ped.Sistemas, PastaTemp: os.TempDir()})
+		PeCommit: pe, PeRepo: f.PeRepo, Ambientes: f.ambientesDe(info), Sistemas: ped.Sistemas, PastaTemp: os.TempDir()})
 	return e, info, err
+}
+
+// ambientesDe: o ambiente mais alto é a branch padrão do repositório (main, master...).
+func (f *Fabrica) ambientesDe(info github.Repo) []string {
+	amb := append([]string{}, f.Ambientes...)
+	if n := len(amb); n > 0 && info.BranchPadrao != "" {
+		amb[n-1] = info.BranchPadrao
+	}
+	return amb
+}
+
+// destinoPR: o ambiente mais baixo que já existe (a esteira entra como qualquer outra mudança).
+func (f *Fabrica) destinoPR(repo string, info github.Repo) string {
+	for _, a := range f.ambientesDe(info) {
+		if _, err := f.GH.ShaDe(repo, "refs/heads/"+a); err == nil {
+			return a
+		}
+	}
+	return info.BranchPadrao
 }
 
 func (f *Fabrica) previa(w http.ResponseWriter, r *http.Request) {
@@ -176,6 +196,7 @@ func (f *Fabrica) previa(w http.ResponseWriter, r *http.Request) {
 		falhar(w, err)
 		return
 	}
+	e.Travavel = fabrica.PodeTravar(f.GH, ped.Repo)
 	responder(w, e)
 }
 
@@ -195,7 +216,8 @@ func (f *Fabrica) criar(w http.ResponseWriter, r *http.Request) {
 		arqs = append(arqs, github.ArquivoNovo{Caminho: "qa.ini", Conteudo: e.QaIni})
 	}
 	msg := "Esteira: ZEST Pipeline + promoção (pe) + portão de QA (eqa)\n\nMontada pela fábrica da Esteira QA."
-	if _, err := f.GH.CommitarEmBranch(repo, info.BranchPadrao, branchEsteira, msg, arqs); err != nil {
+	destino := f.destinoPR(repo, info)
+	if _, err := f.GH.CommitarEmBranch(repo, destino, branchEsteira, msg, arqs); err != nil {
 		falhar(w, err)
 		return
 	}
@@ -214,13 +236,13 @@ func (f *Fabrica) criar(w http.ResponseWriter, r *http.Request) {
 		"| Job | O que faz |\n|---|---|\n" +
 		"| " + strings.Join(append(e.JobsZest, "—")[:max(1, len(e.JobsZest))], ", ") + " | " + base + " |\n" +
 		"| `testes` | a suíte de cada stack em " + strings.Join(e.Sistemas, " e ") + " |\n" +
-		"| `promocao` | `pe esteira conferir`: nada pula " + strings.Join(f.Ambientes, " → ") + " |\n" +
+		"| `promocao` | `pe esteira conferir`: nada pula " + strings.Join(f.ambientesDe(info), " → ") + " |\n" +
 		"| `portao-qa` | `eqa`: junta os resultados de todos os sistemas; falha em um só já barra |\n" +
 		"| `esteira-ok` | único check exigido nas branches protegidas |\n\n" +
 		"**Testes detectados**\n\n" + testes.String() + "\n" +
-		"Depois do merge, ative a proteção no painel (Esteiras → Proteger): " + strings.Join(f.Ambientes, ", ") +
+		"Depois do merge, ative a proteção no painel (Nova esteira → Ativar proteção): " + strings.Join(f.ambientesDe(info), ", ") +
 		" passam a exigir PR com `esteira-ok` verde.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)"
-	pr, err := f.GH.AbrirPR(repo, branchEsteira, info.BranchPadrao, "Esteira com portão de QA", corpo)
+	pr, err := f.GH.AbrirPR(repo, branchEsteira, destino, "Esteira com portão de QA", corpo)
 	if err != nil {
 		falhar(w, err)
 		return
@@ -235,7 +257,18 @@ func (f *Fabrica) proteger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repo := ped.Repo
-	passos, err := fabrica.Proteger(f.GH, repo, f.Ambientes)
+	info, err := f.GH.Repo(repo)
+	if err != nil {
+		falhar(w, err)
+		return
+	}
+	passos, err := fabrica.Proteger(f.GH, repo, f.ambientesDe(info))
+	if errors.Is(err, fabrica.ErrPlano) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusPaymentRequired)
+		_ = json.NewEncoder(w).Encode(map[string]any{"erro": err.Error(), "plano": true, "passos": passos})
+		return
+	}
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusBadGateway)

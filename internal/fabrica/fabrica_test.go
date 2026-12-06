@@ -159,3 +159,44 @@ func TestSemTesteNemZestAindaGeraEsteira(t *testing.T) {
 		t.Errorf("sem testes não pode depender do job testes:\n%s", ci)
 	}
 }
+
+func TestAjustaSaidaDoZest(t *testing.T) {
+	zest := `jobs:
+  node-ia:
+    steps:
+      - uses: actions/setup-node@x # v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ia/package-lock.json
+      - run: npm ci
+  node-web:
+    steps:
+      - uses: actions/setup-node@x # v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+  dotnet:
+    steps:
+      - uses: actions/setup-dotnet@x
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet restore
+      - run: dotnet build --no-restore -c Release
+`
+	arqs := map[string]bool{"web/package-lock.json": true, "back/Api/Api.csproj": true, "ia/package.json": true}
+	got, notas := ajustarZest(zest, arqs)
+	if strings.Contains(got, "ia/package-lock.json") || !strings.Contains(got, "web/package-lock.json") {
+		t.Errorf("cache errado:\n%s", got)
+	}
+	if !strings.Contains(got, "dotnet new sln -n esteira") || strings.Index(got, "dotnet new sln") > strings.Index(got, "dotnet restore") {
+		t.Errorf("solução temporária ausente ou depois do restore:\n%s", got)
+	}
+	if len(notas) != 2 {
+		t.Errorf("notas: %v", notas)
+	}
+	if got2, n := ajustarZest(zest, map[string]bool{"App.sln": true, "ia/package-lock.json": true, "web/package-lock.json": true}); got2 != zest || len(n) != 0 {
+		t.Errorf("com solução e lockfiles não deveria mexer: %v", n)
+	}
+}

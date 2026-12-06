@@ -63,6 +63,7 @@ type Esteira struct {
 	TemQaIni  bool          `json:"temQaIni"`
 	Avisos    []string      `json:"avisos"`
 	SemTestes bool          `json:"semTestes"`
+	Travavel  bool          `json:"travavel"`  // o GitHub deixa travar o merge (público ou plano pago); o painel preenche
 	Suportado bool          `json:"suportado"` // sempre true: toda stack ganha esteira (sem testes, o portão só avisa)
 	EqaCommit string        `json:"eqaCommit"`
 	PeCommit  string        `json:"peCommit"`
@@ -170,7 +171,9 @@ func montarPasta(ctx context.Context, p Pedido, dir string, arquivos map[string]
 		if err := cmd.Run(); err != nil {
 			e.Avisos = append(e.Avisos, "Gerador do ZEST falhou ("+strings.TrimSpace(errb.String())+"): a esteira sai sem a base de build e segurança.")
 		} else if jobsDe(out.String()) != nil {
-			base = out.String()
+			var notas []string
+			base, notas = ajustarZest(out.String(), arquivos)
+			e.Avisos = append(e.Avisos, notas...)
 		}
 	} else {
 		e.Avisos = append(e.Avisos, "Gerador do ZEST não configurado no servidor: a esteira sai sem a base de build e segurança.")
@@ -314,9 +317,17 @@ func completar(base string, e *Esteira, p Pedido, rs []Receita, ra repoArqs) str
       - name: pe esteira conferir
         run: |
           rm -rf _pe
-          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
-          "$RUNNER_TEMP/pe/pe" esteira conferir --ambientes %[5]s
-`, acaoCheckout, p.PeRepo, p.PeCommit, acaoDotnet, strings.Join(p.Ambientes, ","))
+          # o checkout com fetch-depth: 0 já trouxe todas as branches (e funciona em repositório privado)
+          # só os ambientes que já existem (na primeira esteira, dev e hml ainda não foram criados)
+          amb=""
+          for a in %[5]s; do
+            if git show-ref --verify --quiet "refs/remotes/origin/$a"; then amb="$amb,$a"; fi
+          done
+          amb="${amb#,}"
+          if [ -z "$amb" ]; then echo "nenhum ambiente existe ainda: nada a conferir"; exit 0; fi
+          echo "ambientes: $amb"
+          "$RUNNER_TEMP/pe/pe" esteira conferir --ambientes "$amb"
+`, acaoCheckout, p.PeRepo, p.PeCommit, acaoDotnet, strings.Join(p.Ambientes, " "))
 
 	runner := map[string]string{"linux": "ubuntu-latest", "windows": "windows-latest", "macos": "macos-latest"}
 	if len(rs) > 0 {
