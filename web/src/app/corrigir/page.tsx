@@ -80,7 +80,11 @@ export default async function Corrigir({ searchParams }: { searchParams: Promise
                     <a href={x.html_url} target="_blank" rel="noreferrer" className="truncate hover:underline">
                       {x.name} <span className="text-tinta3">· {x.head_branch}</span>
                     </a>
-                    <Estado c={x.conclusion} />
+                    {x.status === "completed" ? (
+                      <Estado c={x.conclusion} />
+                    ) : (
+                      <span className="rounded-full bg-s1/15 px-2 py-0.5 text-xs font-semibold text-s1">◌ rodando</span>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -105,7 +109,16 @@ export default async function Corrigir({ searchParams }: { searchParams: Promise
             </div>
           </section>
 
-          {diag.problemas.length === 0 ? (
+          {diag.rodando > 0 && (
+            <div className="cartao border-l-4 border-l-s1 p-5">
+              <p className="font-semibold">◌ A esteira está rodando com as últimas mudanças</p>
+              <p className="mt-1 text-tinta2">
+                O resultado anterior não vale mais. Em alguns minutos clique em <b>Diagnosticar</b> de novo para ver o resultado novo.
+              </p>
+            </div>
+          )}
+
+          {diag.problemas.length === 0 && diag.rodando > 0 ? null : diag.problemas.length === 0 ? (
             <div className="cartao p-8 text-center">
               <div className="text-2xl">✓</div>
               <p className="mt-2 font-semibold">Nada quebrado</p>

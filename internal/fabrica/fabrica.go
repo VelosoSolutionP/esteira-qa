@@ -172,7 +172,13 @@ func montarPasta(ctx context.Context, p Pedido, dir string, arquivos map[string]
 			e.Avisos = append(e.Avisos, "Gerador do ZEST falhou ("+strings.TrimSpace(errb.String())+"): a esteira sai sem a base de build e segurança.")
 		} else if jobsDe(out.String()) != nil {
 			var notas []string
-			base, notas = ajustarZest(out.String(), arquivos)
+			base, notas = ajustarZest(out.String(), arquivos, func(a string) string {
+				b, err := raiz.ReadFile(a)
+				if err != nil {
+					return ""
+				}
+				return string(b)
+			})
 			e.Avisos = append(e.Avisos, notas...)
 		}
 	} else {
