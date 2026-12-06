@@ -115,7 +115,35 @@ async function chamar<T>(metodo: "GET" | "POST", caminho: string, corpo?: unknow
   return JSON.parse(txt) as T;
 }
 
+export interface Problema {
+  id: string;
+  titulo: string;
+  causa: string;
+  onde: string;
+  link?: string;
+  trecho?: string[];
+  auto: boolean;
+  acao?: string;
+  passos?: string[];
+}
+
+export interface Diagnostico {
+  repo: string;
+  verificado: string;
+  execucoes: { id: number; name: string; head_branch: string; conclusion: string; html_url: string; display_title: string; created_at: string }[];
+  deploy?: { vistos: number; falhos: number; estado: string; descricao: string; url: string; ambiente: string; semSucesso: boolean };
+  problemas: Problema[];
+}
+
+export interface Correcao {
+  mensagem: string;
+  pr?: PR;
+  commit?: string;
+}
+
 export const gh = {
+  diagnostico: (repo: string) => chamar<Diagnostico>("GET", `/api/diagnostico?repo=${encodeURIComponent(repo)}`),
+  corrigir: (repo: string, id: string) => chamar<Correcao>("POST", "/api/diagnostico/corrigir", { repo, id }),
   bi: (forcar = false) => chamar<PainelBI>("GET", `/api/bi${forcar ? "?forcar=1" : ""}`),
   repos: () => chamar<RepoGH[]>("GET", "/api/github/repos"),
   previa: (repo: string, sistemas: string[]) => chamar<Esteira>("POST", "/api/esteira/previa", { repo, sistemas }),

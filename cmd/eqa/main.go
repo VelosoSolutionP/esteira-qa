@@ -751,7 +751,7 @@ func montarFabrica(dados string, cfg *config.Config, zest, ambientes string) *pa
 		pasta = filepath.Join(dados, ".painel")
 	}
 	gh := github.Novo(tok)
-	f := &painel.Fabrica{GH: gh, Zest: zest, Pasta: pasta, EqaRepo: "VelosoSolutionP/esteira-qa",
+	f := &painel.Fabrica{GH: gh, Zest: zest, Pasta: pasta, Vercel: os.Getenv("EQA_VERCEL_TOKEN"), EqaRepo: "VelosoSolutionP/esteira-qa",
 		PeRepo: "VelosoSolutionP/proibido-entrada", PeRef: "componentes/esteira-promocao"}
 	for _, a := range strings.Split(ambientes, ",") {
 		if a = strings.TrimSpace(a); a != "" {
