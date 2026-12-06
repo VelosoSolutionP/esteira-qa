@@ -271,6 +271,12 @@ func (c *Cliente) PRsDaBranch(nome, branch string) ([]PR, error) {
 	return ps, c.req("GET", "/repos/"+nome+"/pulls?state=all&head="+url.QueryEscape(dono+":"+branch), nil, &ps)
 }
 
+// Merge faz o merge do PR, só se o head ainda for o sha conferido (ninguém empurrou nada no meio).
+func (c *Cliente) Merge(nome string, numero int, sha, titulo string) error {
+	return c.req("PUT", fmt.Sprintf("/repos/%s/pulls/%d/merge", nome, numero),
+		map[string]any{"sha": sha, "merge_method": "merge", "commit_title": titulo}, nil)
+}
+
 func (c *Cliente) PRDetalhe(nome string, numero int) (PR, error) {
 	var p PR
 	return p, c.req("GET", fmt.Sprintf("/repos/%s/pulls/%d", nome, numero), nil, &p)

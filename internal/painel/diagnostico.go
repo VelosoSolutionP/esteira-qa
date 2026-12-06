@@ -66,27 +66,43 @@ func (f *Fabrica) diagnosticar(repo string) (*resultadoDiag, error) {
 	if err != nil {
 		return nil, err
 	}
-	pendente := false // PR da esteira aberto e ainda não mesclado: o ci.yml da branch padrão é o antigo
-	for _, x := range execs {
-		if x.Branch == branchEsteira {
-			pendente = true
-		}
-	}
+	// PR da esteira aberto e ainda não mesclado: o ci.yml da branch padrão é o antigo
+	prEsteira, verde := f.prEsteiraAberto(repo)
+	pendente := prEsteira != nil
 	visto := map[string]bool{}
 	for _, x := range execs {
-		if x.Status != "completed" || visto[x.Nome] || len(visto) >= 4 {
+		// por arquivo de workflow (o nome pode mudar quando a esteira substitui o CI antigo);
+		// a branch da esteira conta à parte só enquanto o PR dela está aberto
+		chave := x.Caminho
+		if chave == "" {
+			chave = x.Nome
+		}
+		if x.Branch == branchEsteira {
+			if !pendente {
+				continue
+			}
+			chave += "#esteira"
+		}
+		if x.Status != "completed" || visto[chave] || len(visto) >= 4 {
 			continue
 		}
-		visto[x.Nome] = true
+		visto[chave] = true
 		d.Execucoes = append(d.Execucoes, x)
 		if x.Conclusao != "failure" {
 			continue
 		}
 		if pendente && x.Branch != branchEsteira && x.Caminho == ".github/workflows/ci.yml" {
-			ps = append(ps, diagnostico.Problema{ID: "ci-antigo", Titulo: "O CI antigo do repositório está vermelho",
+			p := diagnostico.Problema{ID: CIAntigo, Titulo: "O CI antigo do repositório está vermelho",
 				Causa: "A falha em " + x.Branch + " é do workflow que já existia (" + x.Nome + "). O PR da esteira substitui esse arquivo: depois do merge dele, este CI deixa de existir.",
-				Onde:  x.Nome + " · " + x.Branch, Link: x.URL,
-				Passos: []string{"Deixe o PR da esteira ficar verde (use os botões acima, se houver).", "Faça o merge do PR da esteira: o CI antigo sai junto."}})
+				Onde:  x.Nome + " · " + x.Branch, Link: x.URL}
+			if verde {
+				p.Auto = true
+				p.Acao = fmt.Sprintf("Fazer merge do PR da esteira (#%d, verde)", prEsteira.Numero)
+				p.Causa += fmt.Sprintf(" A esteira do PR #%d já passou inteira (esteira-ok verde): o merge resolve.", prEsteira.Numero)
+			} else {
+				p.Passos = []string{"Espere a esteira do PR #" + fmt.Sprint(prEsteira.Numero) + " terminar verde (ou corrija o que ela apontar acima).", "Volte aqui: o botão de merge aparece neste card."}
+			}
+			ps = append(ps, p)
 			continue
 		}
 		jobs, err := f.GH.Jobs(repo, x.ID)
@@ -262,6 +278,20 @@ func (f *Fabrica) aplicar(r *http.Request, d *resultadoDiag, p *diagnostico.Prob
 			return resultadoCorrecao{}, err
 		}
 		return resultadoCorrecao{Mensagem: "PR da esteira atualizado com a versão atual da fábrica.", PR: &pr}, nil
+
+	case p.ID == CIAntigo:
+		pr, verde := f.prEsteiraAberto(repo)
+		if pr == nil {
+			return resultadoCorrecao{Mensagem: "O PR da esteira já não está aberto: nada a fazer."}, nil
+		}
+		if !verde {
+			return resultadoCorrecao{}, fmt.Errorf("a esteira do PR #%d ainda não está verde: espere terminar", pr.Numero)
+		}
+		if err := f.GH.Merge(repo, pr.Numero, pr.Head.Sha, fmt.Sprintf("Esteira com portão de QA (#%d)", pr.Numero)); err != nil {
+			return resultadoCorrecao{}, fmt.Errorf("o GitHub recusou o merge do PR #%d: %w", pr.Numero, err)
+		}
+		pr.Merged, pr.Estado = true, "closed"
+		return resultadoCorrecao{Mensagem: fmt.Sprintf("PR #%d mesclado: a esteira nova está na branch padrão e o CI antigo saiu.", pr.Numero), PR: pr}, nil
 
 	case p.ID == diagnostico.DeployVercel:
 		if f.tokenVercel() == "" {
@@ -524,4 +554,32 @@ func (f *Fabrica) conectarVercel(w http.ResponseWriter, r *http.Request) {
 	f.Vercel = tok
 	f.mu.Unlock()
 	responder(w, map[string]string{"conta": u.User.Username})
+}
+
+// CIAntigo: o ci.yml da branch padrão ainda é o de antes da esteira.
+const CIAntigo = "ci-antigo"
+
+// prEsteiraAberto devolve o PR aberto da esteira e se o esteira-ok do head dele está verde.
+func (f *Fabrica) prEsteiraAberto(repo string) (*github.PR, bool) {
+	prs, err := f.GH.PRsDaBranch(repo, branchEsteira)
+	if err != nil {
+		return nil, false
+	}
+	for i := range prs {
+		if prs[i].Estado != "open" {
+			continue
+		}
+		pr := &prs[i]
+		checks, err := f.GH.Checks(repo, pr.Head.Sha)
+		if err != nil {
+			return pr, false
+		}
+		for _, c := range checks {
+			if c.Nome == "esteira-ok" && c.Status == "completed" && c.Resultado == "success" {
+				return pr, true
+			}
+		}
+		return pr, false
+	}
+	return nil, false
 }

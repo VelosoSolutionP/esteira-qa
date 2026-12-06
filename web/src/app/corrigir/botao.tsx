@@ -6,6 +6,7 @@ import { conectarVercel, corrigir } from "./acoes";
 
 export function BotaoCorrigir({ repo, id, rotulo }: { repo: string; id: string; rotulo: string }) {
   const [pendente, iniciar] = useTransition();
+  const router = useRouter();
   const [res, setRes] = useState<{ ok: boolean; texto: string; link?: string } | null>(null);
   return (
     <div className="flex flex-wrap items-center gap-3">
@@ -16,6 +17,8 @@ export function BotaoCorrigir({ repo, id, rotulo }: { repo: string; id: string; 
           iniciar(async () => {
             const r = await corrigir(repo, id);
             setRes(r.ok ? { ok: true, texto: r.dados.mensagem, link: r.dados.pr?.html_url } : { ok: false, texto: r.erro });
+            // refaz o diagnóstico na tela depois de corrigir (o resultado fica visível alguns segundos)
+            if (r.ok) setTimeout(() => router.refresh(), 4000);
           })
         }
       >
@@ -41,6 +44,7 @@ export function BotaoCorrigirTodos({ repo, problemas }: { repo: string; problema
   const [resultados, setResultados] = useState<{ id: string; titulo: string; ok: boolean; texto: string; link?: string }[]>([]);
   const [andamento, setAndamento] = useState(0);
   const habilitado = Boolean(repo) && problemas.length > 0;
+  const router = useRouter();
 
   return (
     <div className="flex flex-wrap items-center gap-3">
@@ -62,6 +66,7 @@ export function BotaoCorrigirTodos({ repo, problemas }: { repo: string; problema
                   : { id: problema.id, titulo: problema.titulo, ok: false, texto: r.erro },
               ]);
             }
+            setTimeout(() => router.refresh(), 4000);
           })
         }
       >
