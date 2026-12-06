@@ -1,0 +1,64 @@
+package diagnostico
+
+import (
+	"strings"
+	"testing"
+)
+
+const logImagem = "2026-12-05T10:00:00.1Z #24 DONE 1.1s\n" +
+	"2026-12-05T10:00:01.1Z │ zest-ci/img-back:0ca2 (alpine 3.24.4) │     alpine      │       10        │    -    │\n" +
+	"2026-12-05T10:00:01.2Z Total: 10 (HIGH: 10, CRITICAL: 0)\n" +
+	"2026-12-05T10:00:01.3Z │ busybox       │ CVE-2026-140044 │ HIGH     │ fixed  │ 1.37.0-r31 │ 1.37.0-r32 │\n"
+
+const logFS = "│ video/package-lock.json          │    npm     │        3        │    -    │         -         │\n" +
+	"│ web/package-lock.json          │    npm     │        0        │    -    │         -         │\nTotal: 3 (HIGH: 3, CRITICAL: 0)\n"
+
+func TestRegras(t *testing.T) {
+	casos := []struct {
+		job, log, id string
+		auto         bool
+	}{
+		{".NET", "MSBUILD : error MSB1003: Specify a project or solution file. The current", EsteiraVelha, true},
+		{"Promoção de ambiente (pe)", "fatal: could not read Username for 'https://github.com': No such device", EsteiraVelha, true},
+		{"Node ia", "##[error]Some specified paths were not resolved, unable to cache dependencies.", EsteiraVelha, true},
+		{"Imagem back/Dockerfile", logImagem, "imagem:back/Dockerfile", true},
+		{"Segurança do repositório", logFS, "npm:video/package-lock.json", true},
+		{"Node video", "found 4 vulnerabilities (1 moderate, 3 high)", "npm:video/package-lock.json", true},
+		{"Portão de QA (eqa)", "if x; then echo \"::error::os testes não rodaram\"; fi\n##[error]cenário(s) falharam sem achado classificado: CEN-003\n  cenários  70 | passou 64, falhou 6", "portao:Portão de QA (eqa)", false},
+		{"Go .", "--- FAIL: TestX\n##[error]Process completed with exit code 1.\nerror: algo", "falha:Go .", false},
+	}
+	for _, c := range casos {
+		ps := AnalisarJob(c.job, "", c.log)
+		if len(ps) != 1 || ps[0].ID != c.id || ps[0].Auto != c.auto {
+			t.Errorf("%s: %+v", c.job, ps)
+		}
+	}
+}
+
+func TestJuntarUneJobs(t *testing.T) {
+	ps := Juntar(append(AnalisarJob(".NET", "", "Specify a project or solution file"), AnalisarJob("Node ia", "", "Some specified paths were not resolved, unable to cache")...))
+	if len(ps) != 1 || ps[0].Onde != ".NET, Node ia" {
+		t.Fatalf("%+v", ps)
+	}
+}
+
+func TestCorrigirDockerfile(t *testing.T) {
+	df := "FROM node:22 AS build\nRUN npm ci\nFROM nginx:1.29-alpine\nCOPY --from=build /app/dist /usr/share/nginx/html\nUSER nginx\n"
+	got, ok := CorrigirDockerfile(df, SistemaDaImagem(logImagem))
+	if !ok || !strings.Contains(got, "FROM nginx:1.29-alpine\n# pacotes") || !strings.Contains(got, "RUN apk upgrade --no-cache\nCOPY") {
+		t.Fatalf("%v\n%s", ok, got)
+	}
+	if _, ok := CorrigirDockerfile(got, "alpine"); ok {
+		t.Fatal("não deveria corrigir duas vezes")
+	}
+	if _, ok := CorrigirDockerfile(df, ""); ok {
+		t.Fatal("sem sistema conhecido não corrige")
+	}
+}
+
+func TestPortaoMostraOVeredito(t *testing.T) {
+	ps := AnalisarJob("Portão de QA (eqa)", "", "if x; then echo \"::error::não rodaram\"; fi\n##[error]cenário(s) falharam: CEN-003\n  cenários  70 | passou 64, falhou 6")
+	if len(ps[0].Trecho) != 2 || strings.Contains(strings.Join(ps[0].Trecho, ""), "echo") {
+		t.Fatalf("%q", ps[0].Trecho)
+	}
+}

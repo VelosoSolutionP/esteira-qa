@@ -28,6 +28,7 @@ type Fabrica struct {
 	PeRepo    string
 	PeRef     string
 	Coletor   *bi.Coletor
+	Vercel    string // token da Vercel (opcional): habilita publicar pela conta dona do projeto
 
 	mu sync.Mutex
 }
@@ -44,6 +45,9 @@ func (f *Fabrica) rotas(m *http.ServeMux, s Servidor) {
 	m.HandleFunc("POST /api/esteira/criar", s.exigirToken(f.criar))
 	m.HandleFunc("POST /api/esteira/proteger", s.exigirToken(f.proteger))
 	m.HandleFunc("GET /api/esteira/pr", s.exigirToken(f.pr))
+	m.HandleFunc("GET /api/diagnostico", s.exigirToken(f.diagnostico))
+	m.HandleFunc("POST /api/diagnostico/corrigir", s.exigirToken(f.corrigir))
+	m.HandleFunc("POST /api/vercel/conectar", s.exigirToken(f.conectarVercel))
 }
 
 // exigirToken: rotas que agem no GitHub nunca ficam abertas, mesmo sem EQA_TOKEN configurado.
@@ -205,11 +209,20 @@ func (f *Fabrica) criar(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	repo := ped.Repo
-	e, info, err := f.montar(r, ped)
+	pr, e, err := f.abrirEsteira(r, ped)
 	if err != nil {
 		falhar(w, err)
 		return
+	}
+	responder(w, map[string]any{"pr": pr, "esteira": e})
+}
+
+// abrirEsteira monta a esteira e abre (ou atualiza) o PR dela no repositório.
+func (f *Fabrica) abrirEsteira(r *http.Request, ped pedidoEsteira) (github.PR, *fabrica.Esteira, error) {
+	repo := ped.Repo
+	e, info, err := f.montar(r, ped)
+	if err != nil {
+		return github.PR{}, nil, err
 	}
 	arqs := []github.ArquivoNovo{{Caminho: ".github/workflows/ci.yml", Conteudo: e.CI}}
 	if !e.TemQaIni {
@@ -218,8 +231,7 @@ func (f *Fabrica) criar(w http.ResponseWriter, r *http.Request) {
 	msg := "Esteira: ZEST Pipeline + promoção (pe) + portão de QA (eqa)\n\nMontada pela fábrica da Esteira QA."
 	destino := f.destinoPR(repo, info)
 	if _, err := f.GH.CommitarEmBranch(repo, destino, branchEsteira, msg, arqs); err != nil {
-		falhar(w, err)
-		return
+		return github.PR{}, nil, err
 	}
 	var testes strings.Builder
 	for _, x := range e.Receitas {
@@ -244,11 +256,10 @@ func (f *Fabrica) criar(w http.ResponseWriter, r *http.Request) {
 		" passam a exigir PR com `esteira-ok` verde.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 	pr, err := f.GH.AbrirPR(repo, branchEsteira, destino, "Esteira com portão de QA", corpo)
 	if err != nil {
-		falhar(w, err)
-		return
+		return pr, nil, err
 	}
 	f.registrar(repo)
-	responder(w, map[string]any{"pr": pr, "esteira": e})
+	return pr, e, nil
 }
 
 func (f *Fabrica) proteger(w http.ResponseWriter, r *http.Request) {
