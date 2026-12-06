@@ -334,6 +334,7 @@ func (f *Fabrica) npmAuditFix(ctx context.Context, repo, lock, destino string) (
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
 	npm := func(args ...string) []byte {
+		// #nosec G204 -- sem shell; os únicos argumentos variáveis são nome@versão validados por rePacoteNpm
 		cmd := exec.CommandContext(ctx, "npm", append(args, "--package-lock-only", "--ignore-scripts", "--no-fund")...)
 		cmd.Dir = tmp
 		out, _ := cmd.Output() // npm sai com 1 quando ainda sobra vulnerabilidade; o que importa são os arquivos
@@ -361,7 +362,7 @@ func (f *Fabrica) npmAuditFix(ctx context.Context, repo, lock, destino string) (
 				Versao string `json:"version"`
 				Maior  bool   `json:"isSemVerMajor"`
 			}
-			if (v.Severidade == "high" || v.Severidade == "critical") && json.Unmarshal(v.Conserto, &c) == nil && c.Nome != "" && c.Maior {
+			if (v.Severidade == "high" || v.Severidade == "critical") && json.Unmarshal(v.Conserto, &c) == nil && c.Maior && rePacoteNpm.MatchString(c.Nome+"@"+c.Versao) {
 				alvos[c.Nome+"@"+c.Versao] = true
 			}
 		}
@@ -447,6 +448,9 @@ func (f *Fabrica) tokenVercel() string {
 	}
 	return f.Vercel
 }
+
+// rePacoteNpm: nome@versão como o registro do npm aceita (nunca começa com "-", então não vira opção).
+var rePacoteNpm = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*@[0-9A-Za-z][0-9A-Za-z.+-]*$`)
 
 var reTokenVercel = regexp.MustCompile(`^[A-Za-z0-9_-]{16,200}$`)
 
