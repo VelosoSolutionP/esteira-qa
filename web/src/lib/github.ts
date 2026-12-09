@@ -58,6 +58,15 @@ export interface Saude {
   indice: number;
   risco: "baixo" | "moderado" | "alto" | "critico";
   penalidades: { area: string; motivo: string; pontos: number }[];
+  historico: { em: string; criticas: number; altas: number; verde: boolean }[];
+  correcoes: number;
+  horasMaquina: number;
+  linguagem: string;
+  privado: boolean;
+  feitas: { sha: string; titulo: string; corpo: string; em: string; url: string }[];
+  criacao?: { pr: number; url: string; estado: string; aberto: string; mesclado?: string };
+  protecao: { regras: string[]; travado: boolean; branches: string[] };
+  tempos: Record<string, number> | null;
   qa?: { aprovado: boolean; cenarios: number; aprovacao: number | null; cobertura: number | null; defeitos: number; instaveis: number; semTriagem: number; barreiras: string[]; avisos: string[] };
 }
 

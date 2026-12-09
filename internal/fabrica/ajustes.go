@@ -53,6 +53,14 @@ func ajustarZest(base string, arquivos map[string]bool, ler func(string) string)
 		notas = append(notas, "Node: sem "+sub[2]+" no repositório; o cache de dependências daquele job foi desligado.")
 		return ""
 	})
+	// .NET: os testes rodam no job testes (Linux e Windows, com banco/contêiner quando o teste pede) e viram
+	// evidência no portão; repetir aqui, sem esse preparo, só dá falso vermelho
+	const testeNet = "      - name: Testes\n        run: dotnet test --no-build -c Release\n"
+	if strings.Contains(base, testeNet) {
+		base = strings.Replace(base, testeNet, "", 1)
+		notas = append(notas, ".NET: o job de build só compila e audita; os testes rodam uma vez, no job testes, e contam no portão de QA.")
+	}
+	base, notas = npmSemLock(base, notas, arquivos)
 	base, n := ajustarContextoDocker(base, arquivos, ler)
 	return base, append(notas, n...)
 }
@@ -221,6 +229,38 @@ func prismaGenerate(base string, notas []string, arquivos map[string]bool, ler f
 		b.WriteString(novo)
 		ultimo = fim
 		notas = append(notas, "Prisma em "+dir+": a esteira gera o client antes dos testes e do build (ele não fica no repositório).")
+	}
+	b.WriteString(base[ultimo:])
+	return b.String(), notas
+}
+
+// npmSemLock: "npm ci" exige package-lock.json; pasta sem lock instala com npm install (que gera o lock,
+// e aí o npm audit também funciona).
+func npmSemLock(base string, notas []string, arquivos map[string]bool) (string, []string) {
+	const ci = "      - name: Dependências\n        run: npm ci\n"
+	idx := reJobNode.FindAllStringIndex(base, -1)
+	var b strings.Builder
+	ultimo := 0
+	for i, m := range idx {
+		fim := len(base)
+		if i+1 < len(idx) {
+			fim = idx[i+1][0]
+		}
+		bloco := base[m[0]:fim]
+		if !strings.Contains(bloco, ci) {
+			continue
+		}
+		dir := "."
+		if w := regexp.MustCompile(`working-directory: (\S+)`).FindStringSubmatch(bloco); w != nil {
+			dir = w[1]
+		}
+		if arquivos[path.Join(dir, "package-lock.json")] || arquivos[path.Join(dir, "npm-shrinkwrap.json")] {
+			continue
+		}
+		b.WriteString(base[ultimo:m[0]])
+		b.WriteString(strings.Replace(bloco, ci, "      - name: Dependências (sem package-lock.json)\n        run: npm install --no-audit --no-fund\n", 1))
+		ultimo = fim
+		notas = append(notas, "Node em "+dir+": sem package-lock.json, as dependências entram com npm install (npm ci exige o lock).")
 	}
 	b.WriteString(base[ultimo:])
 	return b.String(), notas

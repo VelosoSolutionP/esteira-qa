@@ -299,8 +299,9 @@ func (c *Cliente) CriarBranchSeFaltar(nome, branch, deRef string) (bool, error) 
 }
 
 type Ruleset struct {
-	ID   int    `json:"id"`
-	Nome string `json:"name"`
+	ID       int    `json:"id"`
+	Nome     string `json:"name"`
+	Aplicada string `json:"enforcement"`
 }
 
 func (c *Cliente) Rulesets(nome string) ([]Ruleset, error) {
@@ -401,3 +402,6 @@ func (c *Cliente) Eu() (Usuario, error) {
 	var u Usuario
 	return u, c.req("GET", "/user", nil, &u)
 }
+
+// Get: leitura genérica da API (caminho começando em /).
+func (c *Cliente) Get(caminho string, saida any) error { return c.req("GET", caminho, nil, saida) }

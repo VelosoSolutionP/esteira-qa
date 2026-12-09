@@ -17,12 +17,14 @@ import (
 	"time"
 
 	"github.com/VelosoSolutionP/esteira-qa/internal/api"
+	"github.com/VelosoSolutionP/esteira-qa/internal/azure"
 	"github.com/VelosoSolutionP/esteira-qa/internal/bi"
 	"github.com/VelosoSolutionP/esteira-qa/internal/ci"
 	"github.com/VelosoSolutionP/esteira-qa/internal/config"
 	"github.com/VelosoSolutionP/esteira-qa/internal/fabrica"
 	"github.com/VelosoSolutionP/esteira-qa/internal/gancho"
 	"github.com/VelosoSolutionP/esteira-qa/internal/github"
+	"github.com/VelosoSolutionP/esteira-qa/internal/gitlab"
 	"github.com/VelosoSolutionP/esteira-qa/internal/importar"
 	"github.com/VelosoSolutionP/esteira-qa/internal/nucleo"
 	"github.com/VelosoSolutionP/esteira-qa/internal/painel"
@@ -588,11 +590,17 @@ func executar(args []string, in io.Reader, out io.Writer) error {
 		return srv.Escutar(*end)
 
 	case "esteira": // eqa esteira gerar: a fábrica numa pasta local, sem GitHub
+		if len(resto) > 0 && (resto[0] == "criar" || resto[0] == "proteger") {
+			return esteiraRemota(fs, resto[0], resto[1:], out)
+		}
 		if len(resto) == 0 || resto[0] != "gerar" {
-			return errors.New("use: eqa esteira gerar [--pasta .] [--sistemas linux,windows] [--zest bin] [--eqa-commit SHA] [--pe-commit SHA]")
+			return errors.New("use: eqa esteira gerar [--pasta .] [--plataforma github|gitlab|azure] [--sistemas linux,windows] [--zest bin] [--eqa-commit SHA] [--pe-commit SHA]\n" +
+				"     eqa esteira criar|proteger --plataforma gitlab --projeto grupo/app [--url https://gitlab.com]      (token em GITLAB_TOKEN)\n" +
+				"     eqa esteira criar|proteger --plataforma azure --organizacao org --projeto proj --repo app        (token em AZURE_DEVOPS_TOKEN)")
 		}
 		pasta := fs.String("pasta", ".", "repositório")
 		sistemas := fs.String("sistemas", "linux,windows", "sistemas dos testes: linux, windows, macos")
+		plataforma := fs.String("plataforma", "github", "github (.github/workflows/ci.yml), gitlab (.gitlab-ci.yml) ou azure (azure-pipelines.yml)")
 		zest := fs.String("zest", os.Getenv("EQA_ZEST"), "gerador ZEST Pipeline (vazio: sem a base do ZEST)")
 		eqaC := fs.String("eqa-commit", "main", "commit do eqa usado pelo portão")
 		peC := fs.String("pe-commit", "componentes/esteira-promocao", "commit do pe usado pela promoção")
@@ -605,7 +613,7 @@ func executar(args []string, in io.Reader, out io.Writer) error {
 		}
 		e, err := fabrica.MontarPasta(context.Background(), fabrica.Pedido{Repo: filepath.Base(abs), Zest: *zest,
 			EqaCommit: *eqaC, PeCommit: *peC, PeRepo: "VelosoSolutionP/proibido-entrada", Ambientes: []string{"dev", "hml", "main"},
-			Sistemas: strings.Split(*sistemas, ","), PastaTemp: os.TempDir()}, *pasta)
+			Sistemas: strings.Split(*sistemas, ","), PastaTemp: os.TempDir(), Plataforma: *plataforma}, *pasta)
 		if err != nil {
 			return err
 		}
@@ -615,6 +623,7 @@ func executar(args []string, in io.Reader, out io.Writer) error {
 		for _, a := range e.Avisos {
 			fmt.Fprintf(os.Stderr, "aviso: %s\n", a)
 		}
+		fmt.Fprintf(os.Stderr, "arquivo: %s\n", e.Arquivo)
 		_, err = io.WriteString(out, e.CI)
 		return err
 
@@ -760,4 +769,65 @@ func montarFabrica(dados string, cfg *config.Config, zest, ambientes string) *pa
 	}
 	f.Coletor = &bi.Coletor{GH: gh, Pasta: filepath.Join(pasta, "bi"), Extras: f.Registradas}
 	return f
+}
+
+// esteiraRemota: a fábrica no GitLab e no Azure DevOps (o GitHub é pelo painel).
+func esteiraRemota(fs *flag.FlagSet, acao string, args []string, out io.Writer) error {
+	plataforma := fs.String("plataforma", "", "gitlab ou azure")
+	projeto := fs.String("projeto", "", "GitLab: grupo/projeto · Azure: nome do projeto")
+	urlGL := fs.String("url", os.Getenv("GITLAB_URL"), "GitLab: endereço da instância (padrão https://gitlab.com)")
+	org := fs.String("organizacao", os.Getenv("AZURE_DEVOPS_ORG"), "Azure: organização (ou URL do Azure DevOps Server)")
+	repo := fs.String("repo", "", "Azure: repositório")
+	sistemas := fs.String("sistemas", "linux,windows", "sistemas dos testes")
+	eqaC := fs.String("eqa-commit", "main", "commit do eqa usado pelo portão")
+	peC := fs.String("pe-commit", "componentes/esteira-promocao", "commit do pe usado pela promoção")
+	if _, err := analisar(fs, args); err != nil {
+		return err
+	}
+	amb := []string{"dev", "hml", "main"}
+	ped := fabrica.Pedido{EqaCommit: *eqaC, PeCommit: *peC, PeRepo: "VelosoSolutionP/proibido-entrada", Ambientes: amb,
+		Sistemas: strings.Split(*sistemas, ","), PastaTemp: os.TempDir()}
+	var passos []fabrica.Passo
+	var cr *fabrica.Criacao
+	var err error
+	switch *plataforma {
+	case fabrica.GitLab:
+		tk := os.Getenv("GITLAB_TOKEN")
+		if tk == "" || *projeto == "" {
+			return errors.New("GitLab: defina GITLAB_TOKEN (escopo api) e --projeto grupo/projeto")
+		}
+		gl := gitlab.Novo(*urlGL, tk)
+		if acao == "criar" {
+			cr, err = fabrica.CriarGitLab(context.Background(), gl, *projeto, ped)
+		} else {
+			passos, err = fabrica.ProtegerGitLab(gl, *projeto, amb)
+		}
+	case fabrica.Azure:
+		tk := os.Getenv("AZURE_DEVOPS_TOKEN")
+		if tk == "" || *org == "" || *projeto == "" || *repo == "" {
+			return errors.New("Azure: defina AZURE_DEVOPS_TOKEN (PAT: Code read/write/manage e Build read/execute), --organizacao, --projeto e --repo")
+		}
+		az := azure.Novo(*org, tk)
+		if acao == "criar" {
+			cr, err = fabrica.CriarAzure(context.Background(), az, *projeto, *repo, ped)
+		} else {
+			passos, err = fabrica.ProtegerAzure(az, *projeto, *repo, amb)
+		}
+	default:
+		return errors.New("--plataforma gitlab ou azure (o GitHub é pelo painel: eqa servir)")
+	}
+	for _, p := range passos {
+		fmt.Fprintf(out, "✓ %s: %s\n", p.Acao, p.Alvo)
+	}
+	if err != nil {
+		return err
+	}
+	if cr != nil {
+		for _, a := range cr.Esteira.Avisos {
+			fmt.Fprintf(out, "aviso: %s\n", a)
+		}
+		fmt.Fprintf(out, "✓ esteira em %s, pedido #%d para %s: %s\n", cr.Esteira.Arquivo, cr.Numero, cr.Destino, cr.URL)
+		fmt.Fprintln(out, "  depois do merge: eqa esteira proteger (mesmos parâmetros) trava o merge nos ambientes")
+	}
+	return nil
 }

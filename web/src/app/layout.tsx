@@ -6,6 +6,8 @@ export const metadata: Metadata = { title: "Esteira QA", description: "Qualidade
 
 const nav = [
   { href: "/", rotulo: "Visão geral", icone: "◆" },
+  { href: "/relatorio", rotulo: "Relatório da infra", icone: "▤" },
+  { href: "/apresentacao", rotulo: "Apresentação", icone: "▶" },
   { href: "/nova", rotulo: "Nova esteira", icone: "＋" },
   { href: "/corrigir", rotulo: "Corrigir", icone: "✚" },
   { href: "/rodadas", rotulo: "Rodadas enviadas", icone: "≡" },

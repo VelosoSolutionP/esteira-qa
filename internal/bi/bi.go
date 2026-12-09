@@ -160,6 +160,7 @@ func (c *Coletor) coletar() (*Painel, error) {
 				rp.Ultima = &u
 			}
 			sd := c.saude(r.NomeCompleto, exs, rp.Ultima)
+			sd.Linguagem, sd.Privado = r.Linguagem, r.Privado
 			mu.Lock()
 			p.Saude = append(p.Saude, sd)
 			p.Repos = append(p.Repos, rp)
