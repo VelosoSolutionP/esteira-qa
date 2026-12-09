@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -42,11 +43,13 @@ func (c *Cliente) UltimoStatus(nome string, id int64) (StatusDeploy, error) {
 
 type Commit struct {
 	Sha    string `json:"sha"`
+	URL    string `json:"html_url"`
 	Commit struct {
 		Mensagem string `json:"message"`
 		Autor    struct {
-			Nome  string `json:"name"`
-			Email string `json:"email"`
+			Nome  string    `json:"name"`
+			Email string    `json:"email"`
+			Data  time.Time `json:"date"`
 		} `json:"author"`
 		Arvore struct {
 			Sha string `json:"sha"`
@@ -56,6 +59,16 @@ type Commit struct {
 	Autor *struct {
 		Login string `json:"login"`
 	} `json:"author"`
+}
+
+// Commits: os n mais recentes de uma ref (vazia = branch padrão).
+func (c *Cliente) Commits(nome, ref string, n int) ([]Commit, error) {
+	var cs []Commit
+	q := fmt.Sprintf("/repos/%s/commits?per_page=%d", nome, n)
+	if ref != "" {
+		q += "&sha=" + url.QueryEscape(ref)
+	}
+	return cs, c.req("GET", q, nil, &cs)
 }
 
 func (c *Cliente) Commit(nome, ref string) (Commit, error) {
@@ -82,11 +95,13 @@ func (c *Cliente) CommitVazio(nome, branch, mensagem string) (string, error) {
 // ---------- jobs e logs de uma execução ----------
 
 type Job struct {
-	ID        int64  `json:"id"`
-	Nome      string `json:"name"`
-	Status    string `json:"status"`
-	Resultado string `json:"conclusion"`
-	URL       string `json:"html_url"`
+	ID        int64     `json:"id"`
+	Nome      string    `json:"name"`
+	Status    string    `json:"status"`
+	Resultado string    `json:"conclusion"`
+	URL       string    `json:"html_url"`
+	Inicio    time.Time `json:"started_at"`
+	Fim       time.Time `json:"completed_at"`
 }
 
 func (c *Cliente) Jobs(nome string, execucao int64) ([]Job, error) {
@@ -113,4 +128,32 @@ func (c *Cliente) LogJob(nome string, job int64) (string, error) {
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))
 	return string(b), err
+}
+
+type StatusCommit struct {
+	Contexto  string    `json:"context"`
+	Estado    string    `json:"state"`
+	Descricao string    `json:"description"`
+	URL       string    `json:"target_url"`
+	CriadoEm  time.Time `json:"created_at"`
+}
+
+// StatusDaRef: status de commit (Vercel, Netlify... publicam o deploy assim) da ref; "HEAD" = branch padrão.
+func (c *Cliente) StatusDaRef(nome, ref string) ([]StatusCommit, error) {
+	var ss []StatusCommit
+	return ss, c.req("GET", fmt.Sprintf("/repos/%s/commits/%s/statuses?per_page=50", nome, url.PathEscape(ref)), nil, &ss)
+}
+
+func (c *Cliente) Branches(nome string) ([]string, error) {
+	var bs []struct {
+		Nome string `json:"name"`
+	}
+	if err := c.req("GET", "/repos/"+nome+"/branches?per_page=100", nil, &bs); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(bs))
+	for _, b := range bs {
+		out = append(out, b.Nome)
+	}
+	return out, nil
 }

@@ -531,7 +531,7 @@ func (f *Fabrica) npmAuditFix(ctx context.Context, repo, lock, destino string) (
 			}
 		}
 		if len(ov) == 0 {
-			return nil, "", fmt.Errorf("sem versão corrigida publicada para %s: troque o pacote à mão", strings.Join(chaves(restam), ", "))
+			return f.npmVersaoMaior(npm, ler, tmp, pkg, antes, lock, pkgCaminho, restam)
 		}
 		// npm pkg set mantém a ordem e a formatação do package.json do projeto
 		var lista []string
@@ -548,7 +548,9 @@ func (f *Fabrica) npmAuditFix(ctx context.Context, repo, lock, destino string) (
 		}
 		npm("install")
 		if ainda := f.vulnsAltas(npm); len(ainda) > 0 {
-			return nil, "", fmt.Errorf("mesmo forçando as versões corrigidas, sobra vulnerabilidade em %s: precisa de atualização à mão", strings.Join(chaves(ainda), ", "))
+			// o pacote vulnerável não tem versão corrigida (ex.: extract-zip): só sai trocando de versão o
+			// pacote do projeto que o puxa
+			return f.npmVersaoMaior(npm, ler, tmp, pkg, antes, lock, pkgCaminho, ainda)
 		}
 		nota = "**Dependências indiretas forçadas para a versão corrigida** (`overrides` no package.json), sem trocar a versão dos pacotes do projeto: `" +
 			strings.Join(lista, "`, `") + "`. A esteira deste PR compila e testa com elas antes do merge."
@@ -559,6 +561,48 @@ func (f *Fabrica) npmAuditFix(ctx context.Context, repo, lock, destino string) (
 	}
 	arqs := []github.ArquivoNovo{{Caminho: lock, Conteudo: string(depois)}}
 	if pkg2 := ler("package.json"); len(pkg2) > 0 && !bytes.Equal(pkg, pkg2) {
+		arqs = append(arqs, github.ArquivoNovo{Caminho: pkgCaminho, Conteudo: string(pkg2)})
+	}
+	return arqs, nota, nil
+}
+
+// npmVersaoMaior: último recurso, a partir dos arquivos originais, "npm audit fix --force" (sobe de versão
+// maior o pacote do projeto que puxa a dependência vulnerável). Só vale se zerar as altas e críticas; o PR
+// avisa quais pacotes mudaram de versão maior, e a esteira testa antes do merge.
+func (f *Fabrica) npmVersaoMaior(npm func(args ...string) []byte, ler func(string) []byte, tmp string, pkg, antes []byte, lock, pkgCaminho string, restam map[string]string) ([]github.ArquivoNovo, string, error) {
+	if err := os.WriteFile(filepath.Join(tmp, "package.json"), pkg, 0o600); err != nil {
+		return nil, "", err
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "package-lock.json"), antes, 0o600); err != nil {
+		return nil, "", err
+	}
+	npm("audit", "fix", "--force")
+	if ainda := f.vulnsAltas(npm); len(ainda) > 0 {
+		return nil, "", fmt.Errorf("sem versão corrigida publicada para %s, nem subindo os pacotes do projeto: troque o pacote à mão", strings.Join(chaves(ainda), ", "))
+	}
+	pkg2, depois := ler("package.json"), ler("package-lock.json")
+	if bytes.Equal(antes, depois) || len(depois) == 0 {
+		return nil, "", errors.New("o npm não conseguiu atualizar o lockfile: atualize os pacotes à mão")
+	}
+	var a, b struct {
+		Deps map[string]string `json:"dependencies"`
+		Dev  map[string]string `json:"devDependencies"`
+	}
+	_ = json.Unmarshal(pkg, &a)
+	_ = json.Unmarshal(pkg2, &b)
+	var mud []string
+	for _, par := range [][2]map[string]string{{a.Deps, b.Deps}, {a.Dev, b.Dev}} {
+		for n, v := range par[1] {
+			if par[0][n] != v {
+				mud = append(mud, fmt.Sprintf("%s %s → %s", n, par[0][n], v))
+			}
+		}
+	}
+	sort.Strings(mud)
+	nota := "⚠️ **Versão maior:** " + strings.Join(chaves(restam), ", ") + " não tem versão corrigida que caiba no pacote atual, então este PR sobe `" +
+		strings.Join(mud, "`, `") + "`. Pode haver mudança de API: confira o changelog e o resultado da esteira antes do merge."
+	arqs := []github.ArquivoNovo{{Caminho: lock, Conteudo: string(depois)}}
+	if len(pkg2) > 0 && !bytes.Equal(pkg, pkg2) {
 		arqs = append(arqs, github.ArquivoNovo{Caminho: pkgCaminho, Conteudo: string(pkg2)})
 	}
 	return arqs, nota, nil

@@ -4,7 +4,7 @@ import { PERIODOS, curto, defeitos, duracaoMedia, haQuanto, maisFalham, minutos,
 import { Cartao, Chips, Selo, SeloCI, Trilha } from "@/components/bi";
 import { Legenda, LinhasPct, RodadasPorDia, Vazio } from "@/components/graficos";
 import { corSerie } from "@/lib/cores";
-import { AREAS, BarraPerdas, BarraVulns, CATEGORIAS, CRITERIOS_QA, CelulaEtapa, Indice, Medidor, SeloRisco, corIndice } from "@/components/saude";
+import { AREAS, BarraPerdas, BarraVulns, CATEGORIAS, CRITERIOS_QA, CelulaEtapa, HistoricoVulns, Indice, Medidor, SeloRisco, corIndice } from "@/components/saude";
 
 export const dynamic = "force-dynamic";
 
@@ -25,8 +25,6 @@ export default async function VisaoGeral({ searchParams }: { searchParams: Promi
   const t = taxa(rods);
   const tAntes = taxa(antes);
   const barradas = rods.filter((r) => !r.aprovado).length;
-  const verdes = exs.filter((e) => e.status === "completed" && e.conclusao === "success").length;
-  const concluidas = exs.filter((e) => e.status === "completed").length;
 
   // linhas: até 4 repositórios (os com mais rodadas no período), cor fixa por repositório
   const ordemRepos = [...new Set(bi.repos.map((r) => r.nome))].sort();
@@ -71,6 +69,26 @@ export default async function VisaoGeral({ searchParams }: { searchParams: Promi
   const fontes = sd.flatMap((x) => x.seguranca.fontes.map((f) => ({ ...f, repo: x.repo }))).sort((a, b) => b.criticas - a.criticas || b.altas - a.altas);
   const comQA = sd.filter((x) => x.qa);
 
+  // ---- benefícios: o que a esteira entregou ----
+  const tot = (p: { criticas: number; altas: number }) => p.criticas + p.altas;
+  const antesDepois = sd
+    .filter((x) => x.historico.length > 0)
+    .map((x) => {
+      const pico = Math.max(...x.historico.map(tot));
+      const agora = tot(x.seguranca);
+      return { x, pico, agora, eliminadas: Math.max(0, pico - agora) };
+    });
+  const eliminadas = antesDepois.reduce((t, a) => t + a.eliminadas, 0);
+  const encontradas = antesDepois.reduce((t, a) => t + a.pico, 0);
+  const limpas = antesDepois.filter((a) => a.pico > 0 && a.agora === 0).length;
+  const testesExec = rods.reduce((t, r) => t + (r.cenarios ?? 0), 0);
+  const correcoes = sd.reduce((t, x) => t + (x.feitas?.length ?? x.correcoes), 0);
+  // execuções da própria esteira (não do CI antigo), as mesmas do "Verde 30d" de cada linha
+  const execAuto = sd.reduce((t, x) => t + x.execucoes, 0);
+  const execVerdes = sd.reduce((t, x) => t + ((x.taxaVerde ?? 0) * x.execucoes) / 100, 0);
+  const horas = sd.reduce((t, x) => t + x.horasMaquina, 0);
+  const escalaHist = Math.max(1, ...antesDepois.map((a) => a.pico));
+
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
@@ -99,6 +117,45 @@ export default async function VisaoGeral({ searchParams }: { searchParams: Promi
 
       {sd.length > 0 && (
         <>
+          <section className="cartao relative overflow-hidden p-6">
+            <div className="pointer-events-none absolute -left-20 -top-24 h-64 w-64 rounded-full bg-s3/15 blur-3xl" />
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="cartao-titulo">O que a esteira entregou · {dias} dias</h2>
+              <span className="text-[11px] text-tinta3">números tirados das execuções, dos logs de segurança e das rodadas do portão</span>
+            </div>
+            <div className="mt-5 grid gap-6 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
+              <Beneficio valor={eliminadas} rotulo="vulnerabilidades eliminadas"
+                sub={encontradas ? `de ${encontradas} encontradas · ${limpas} esteira(s) zeradas` : "nenhuma encontrada"} cor="#53c556" />
+              <Beneficio valor={barradas} rotulo="merges barrados pelo QA" sub="código com teste falhando que não entrou" cor="#f29a6b" />
+              <Beneficio valor={testesExec.toLocaleString("pt-BR")} rotulo="testes executados com evidência" sub={`${rods.length} rodadas do portão · Linux e Windows`} cor="#338ced" />
+              <Beneficio valor={correcoes} rotulo="correções automáticas aplicadas" sub="imagens, dependências e esteira, pelo Corrigir" cor="#00a888" />
+              <Beneficio valor={execAuto} rotulo="execuções automáticas" sub={`${horas.toFixed(1)} h de máquina · média ${minutos(duracaoMedia(exs))}`} cor="#d28e05" />
+              <Beneficio valor={`${comEsteira.length}/${sd.length}`} rotulo="repositórios com esteira padrão" sub="build, segurança, imagens, promoção e QA iguais em todos" cor="#e8eaf0" />
+            </div>
+            {antesDepois.some((a) => a.pico > 0) && (
+              <div className="mt-6 border-t border-linha pt-5">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="cartao-titulo">Vulnerabilidades por execução · antes e agora</h3>
+                  <Legenda itens={[{ nome: "Crítica", cor: "#dc3c3d" }, { nome: "Alta", cor: "#e76624" }, { nome: "Zerada", cor: "#0aac23" }]} />
+                </div>
+                <div className="grid gap-x-8 gap-y-4 md:grid-cols-2 xl:grid-cols-3">
+                  {antesDepois.filter((a) => a.pico > 0 || a.x.historico.length > 1).map((a) => (
+                    <div key={a.x.repo} className="flex items-end justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-tinta">{curto(a.x.repo)}</div>
+                        <div className="num mt-0.5 text-[11px] text-tinta2">
+                          pico <b className="text-tinta">{a.pico}</b> → agora <b style={{ color: a.agora === 0 ? "#53c556" : "#f29a6b" }}>{a.agora}</b>
+                          {a.pico > 0 && <span className="text-tinta3"> · −{Math.round((100 * a.eliminadas) / a.pico)}%</span>}
+                        </div>
+                      </div>
+                      <HistoricoVulns pontos={a.x.historico} escala={escalaHist} />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+
           <div className="grid gap-4 xl:grid-cols-[1.2fr_2fr]">
             <section className="cartao relative overflow-hidden p-6 ring-1 ring-s1/30">
               <div className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-s1/15 blur-3xl" />
@@ -140,8 +197,8 @@ export default async function VisaoGeral({ searchParams }: { searchParams: Promi
                   sub={<>{Math.round(cenOk)} de {cenTot} na última rodada de cada esteira</>} />
               </section>
               <section className="cartao p-5">
-                <Medidor pct={concluidas ? (100 * verdes) / concluidas : null} rotulo={`Execuções verdes · ${dias}d`}
-                  sub={<>{concluidas} execuções · média {minutos(duracaoMedia(exs))}</>} />
+                <Medidor pct={execAuto ? (100 * execVerdes) / execAuto : null} rotulo="Execuções da esteira verdes · 30d"
+                  sub={<>{Math.round(execVerdes)} de {execAuto} execuções da esteira</>} />
               </section>
               <section className="cartao p-5">
                 <Medidor pct={comDeploy.length ? (100 * (comDeploy.length - deployRuim.length)) / comDeploy.length : null} rotulo="Deploys saudáveis"
@@ -438,6 +495,16 @@ export default async function VisaoGeral({ searchParams }: { searchParams: Promi
           <ul className="mt-2 list-disc pl-5">{bi.erros.map((e) => <li key={e}>{e}</li>)}</ul>
         </details>
       )}
+    </div>
+  );
+}
+
+function Beneficio({ valor, rotulo, sub, cor }: { valor: React.ReactNode; rotulo: string; sub: string; cor: string }) {
+  return (
+    <div>
+      <div className="num text-4xl font-semibold leading-none tracking-tight" style={{ color: cor }}>{valor}</div>
+      <div className="mt-2 text-xs font-semibold text-tinta">{rotulo}</div>
+      <div className="mt-0.5 text-[11px] leading-snug text-tinta3">{sub}</div>
     </div>
   );
 }

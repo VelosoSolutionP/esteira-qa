@@ -35,6 +35,46 @@ type Saude struct {
 	Risco      string       `json:"risco"`     // baixo | moderado | alto | critico
 	Penalidade []Penalidade `json:"penalidades"`
 	QA         *QAResumo    `json:"qa,omitempty"`
+	// benefícios: o que a esteira entregou
+	Historico []PontoVuln `json:"historico"` // vulnerabilidades por execução, da mais antiga à atual
+	Correcoes int         `json:"correcoes"` // correções automáticas aplicadas pelo menu Corrigir
+	HorasMaq  float64     `json:"horasMaquina"`
+	// relatório da infraestrutura
+	Linguagem string             `json:"linguagem"`
+	Privado   bool               `json:"privado"`
+	Feitas    []CorrecaoFeita    `json:"feitas"`
+	Criacao   *CriacaoEsteira    `json:"criacao,omitempty"`
+	Protecao  Protecao           `json:"protecao"`
+	Tempos    map[string]float64 `json:"tempos"` // categoria → média em segundos, nas últimas execuções
+}
+
+type CorrecaoFeita struct {
+	Sha    string    `json:"sha"`
+	Titulo string    `json:"titulo"`
+	Corpo  string    `json:"corpo"`
+	Em     time.Time `json:"em"`
+	URL    string    `json:"url"`
+}
+
+type CriacaoEsteira struct {
+	PR       int        `json:"pr"`
+	URL      string     `json:"url"`
+	Estado   string     `json:"estado"`
+	Aberto   time.Time  `json:"aberto"`
+	Mesclado *time.Time `json:"mesclado,omitempty"`
+}
+
+type Protecao struct {
+	Regras   []string `json:"regras"`   // rulesets ativos
+	Travado  bool     `json:"travado"`  // a branch padrão só recebe por PR com esteira-ok
+	Branches []string `json:"branches"` // ambientes que existem (dev, hml, main/master)
+}
+
+type PontoVuln struct {
+	Em       time.Time `json:"em"`
+	Criticas int       `json:"criticas"`
+	Altas    int       `json:"altas"`
+	Verde    bool      `json:"verde"`
 }
 
 // Categorias de etapa, na ordem da esteira.
@@ -146,7 +186,7 @@ func (c *Coletor) saude(repo string, exs []github.Execucao, ultima *Rodada) Saud
 			continue
 		}
 		tentou++
-		jobs, err := c.GH.Jobs(repo, e.ID)
+		jobs, err := c.jobsDe(repo, e)
 		if err != nil || !temJob(jobs, "esteira-ok") {
 			continue
 		}
@@ -193,6 +233,16 @@ func (c *Coletor) saude(repo string, exs []github.Execucao, ultima *Rodada) Saud
 		}
 	}
 
+	s.Historico, s.Tempos = c.historico(repo, exs)
+	s.Criacao = c.criacao(repo)
+	s.Protecao = c.protecao(repo)
+	s.Feitas = c.correcoes(repo)
+	s.Correcoes = len(s.Feitas)
+	for _, e := range exs {
+		if e.Caminho == caminhoEsteira && e.Status == "completed" && !e.IniciadaEm.IsZero() && !e.CriadaEm.Before(desde) {
+			s.HorasMaq += e.AtualizadaEm.Sub(e.IniciadaEm).Hours()
+		}
+	}
 	s.Deploy = c.deploy(repo)
 	if ultima != nil {
 		q := &QAResumo{Aprovado: ultima.Aprovado, Cenarios: ultima.Cenarios, Aprovacao: ultima.TaxaAprovacao, Cobertura: ultima.Cobertura,
@@ -396,25 +446,232 @@ func LerVulns(job, url, log string) []FonteVuln {
 	return fs
 }
 
-// deploy: o último deploy publicado no GitHub (Vercel, Netlify...) e quantos dos recentes falharam.
+// deploy: o último deploy de cada ambiente (Vercel Production, GitHub Pages...). Um ambiente ok não
+// esconde outro bloqueado: o pior ambiente é o que aparece.
 func (c *Coletor) deploy(repo string) *DeployInfo {
-	deps, err := c.GH.Deploys(repo, 5)
+	var pior *DeployInfo
+	ruim := func(x *DeployInfo) bool { return x.Estado == "failure" || x.Estado == "error" }
+	// plataformas que só deixam status no commit (a Vercel apaga o deploy bloqueado e fica só o status)
+	if ss, err := c.GH.StatusDaRef(repo, "HEAD"); err == nil {
+		visto := map[string]bool{}
+		for _, st := range ss { // mais recente primeiro
+			ctx := strings.ToLower(st.Contexto)
+			if visto[ctx] || !(strings.Contains(ctx, "vercel") || strings.Contains(ctx, "netlify") || strings.Contains(ctx, "deploy") || strings.Contains(ctx, "render") || strings.Contains(ctx, "railway")) {
+				continue
+			}
+			visto[ctx] = true
+			d := &DeployInfo{Estado: st.Estado, Descricao: st.Descricao, URL: st.URL, Ambiente: st.Contexto, Vistos: 1}
+			for _, o := range ss { // a Vercel manda dois status no bloqueio: o motivo vem no outro
+				if strings.EqualFold(o.Contexto, st.Contexto) && o.Descricao != st.Descricao && strings.Contains(strings.ToLower(o.Descricao+st.Descricao), "blocked") {
+					d.Descricao = st.Descricao + " — " + o.Descricao
+				}
+			}
+			d.Bloqueado = strings.Contains(strings.ToLower(d.Descricao), "blocked") || strings.Contains(strings.ToLower(d.Descricao), "must have access")
+			if ruim(d) {
+				d.Falhos = 1
+			}
+			if pior == nil || (ruim(d) && !ruim(pior)) {
+				pior = d
+			}
+		}
+	}
+	deps, err := c.GH.Deploys(repo, 30)
 	if err != nil || len(deps) == 0 {
+		return pior
+	}
+	visto := map[string]bool{}
+	for _, dep := range deps {
+		if visto[dep.Ambiente] || len(visto) >= 4 {
+			continue
+		}
+		visto[dep.Ambiente] = true
+		st, err := c.GH.UltimoStatus(repo, dep.ID)
+		if err != nil || st.Estado == "" {
+			continue
+		}
+		d := &DeployInfo{Estado: st.Estado, Descricao: st.Descricao, URL: st.URL, Ambiente: dep.Ambiente,
+			Bloqueado: strings.Contains(strings.ToLower(st.Descricao), "blocked")}
+		for _, o := range deps {
+			if o.Ambiente != dep.Ambiente {
+				continue
+			}
+			d.Vistos++
+			if d.Vistos > 5 {
+				break
+			}
+			if o.ID == dep.ID {
+				if st.Estado == "failure" || st.Estado == "error" {
+					d.Falhos++
+				}
+				continue
+			}
+			if so, err := c.GH.UltimoStatus(repo, o.ID); err == nil && (so.Estado == "failure" || so.Estado == "error") {
+				d.Falhos++
+			}
+		}
+		if pior == nil || (ruim(d) && !ruim(pior)) {
+			pior = d
+		}
+	}
+	return pior
+}
+
+// jobsDe: os jobs de uma execução (concluída não muda: fica em disco).
+func (c *Coletor) jobsDe(repo string, e github.Execucao) ([]github.Job, error) {
+	arq := filepath.Join(c.Pasta, "execucoes", strings.ReplaceAll(repo, "/", "__")+"-"+strconv.FormatInt(e.ID, 10)+".json")
+	if e.Status == "completed" {
+		if b, err := os.ReadFile(arq); err == nil { // #nosec G304 -- nome montado aqui
+			var js []github.Job
+			if json.Unmarshal(b, &js) == nil {
+				return js, nil
+			}
+		}
+	}
+	js, err := c.GH.Jobs(repo, e.ID)
+	if err == nil && e.Status == "completed" {
+		if err := os.MkdirAll(filepath.Dir(arq), 0o750); err == nil {
+			if b, err := json.Marshal(js); err == nil {
+				_ = os.WriteFile(arq, b, 0o600)
+			}
+		}
+	}
+	return js, err
+}
+
+// historico: vulnerabilidades altas/críticas em cada uma das últimas execuções da esteira.
+func (c *Coletor) historico(repo string, exs []github.Execucao) ([]PontoVuln, map[string]float64) {
+	out := []PontoVuln{}
+	soma, n := map[string]float64{}, map[string]int{}
+	for _, e := range exs {
+		if len(out) >= 10 {
+			break
+		}
+		if e.Caminho != caminhoEsteira || e.Status != "completed" || e.Conclusao == "cancelled" || e.Conclusao == "skipped" {
+			continue
+		}
+		js, err := c.jobsDe(repo, e)
+		if err != nil || !temJob(js, "esteira-ok") {
+			continue
+		}
+		p := PontoVuln{Em: e.CriadaEm, Verde: e.Conclusao == "success"}
+		// tempo por categoria nesta execução: o job mais longo da categoria (eles rodam em paralelo)
+		maior := map[string]float64{}
+		for _, j := range js {
+			if !j.Inicio.IsZero() && !j.Fim.IsZero() && j.Resultado != "skipped" {
+				d := j.Fim.Sub(j.Inicio).Seconds()
+				if cat := categoria(j.Nome); d > maior[cat] {
+					maior[cat] = d
+				}
+			}
+		}
+		if !e.IniciadaEm.IsZero() {
+			maior["total"] = e.AtualizadaEm.Sub(e.IniciadaEm).Seconds()
+		}
+		for k, v := range maior {
+			soma[k] += v
+			n[k]++
+		}
+		trivy := false
+		var fs []FonteVuln
+		for _, j := range js {
+			cat := categoria(j.Nome)
+			if j.Resultado == "failure" && (cat == "seguranca" || cat == "imagem" || cat == "build") {
+				fs = append(fs, c.vulnsDoJob(repo, j)...)
+			}
+		}
+		for _, f := range fs {
+			if f.Tipo == "trivy" {
+				trivy = true
+			}
+		}
+		for _, f := range fs {
+			if f.Tipo == "trivy" || f.Tipo == "gosec" || f.Tipo == "govulncheck" || (f.Tipo == "npm" && !trivy) {
+				p.Criticas += f.Criticas
+				p.Altas += f.Altas
+			}
+		}
+		out = append(out, p)
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	tempos := map[string]float64{}
+	for k, v := range soma {
+		tempos[k] = v / float64(n[k])
+	}
+	return out, tempos
+}
+
+// criacao: o PR em que a fábrica entregou a esteira.
+func (c *Coletor) criacao(repo string) *CriacaoEsteira {
+	var prs []struct {
+		Numero   int        `json:"number"`
+		URL      string     `json:"html_url"`
+		Estado   string     `json:"state"`
+		Criado   time.Time  `json:"created_at"`
+		Mesclado *time.Time `json:"merged_at"`
+	}
+	dono := strings.Split(repo, "/")[0]
+	if err := c.GH.Get("/repos/"+repo+"/pulls?state=all&per_page=5&head="+dono+":esteira-qa/criar-esteira", &prs); err != nil || len(prs) == 0 {
 		return nil
 	}
-	d := &DeployInfo{Vistos: len(deps), Ambiente: deps[0].Ambiente}
-	for i, dep := range deps {
-		st, err := c.GH.UltimoStatus(repo, dep.ID)
+	p := prs[len(prs)-1] // o primeiro PR da esteira
+	for _, x := range prs {
+		if x.Mesclado != nil {
+			p = x
+		}
+	}
+	estado := p.Estado
+	if p.Mesclado != nil {
+		estado = "mesclado"
+	}
+	return &CriacaoEsteira{PR: p.Numero, URL: p.URL, Estado: estado, Aberto: p.Criado, Mesclado: p.Mesclado}
+}
+
+// protecao: regras ativas e ambientes que existem.
+func (c *Coletor) protecao(repo string) Protecao {
+	p := Protecao{Regras: []string{}, Branches: []string{}}
+	if rs, err := c.GH.Rulesets(repo); err == nil {
+		for _, r := range rs {
+			if r.Aplicada == "active" {
+				p.Regras = append(p.Regras, r.Nome)
+				if r.Nome == "esteira-main" {
+					p.Travado = true
+				}
+			}
+		}
+	}
+	if bs, err := c.GH.Branches(repo); err == nil {
+		for _, b := range bs {
+			if b == "dev" || b == "hml" || b == "main" || b == "master" {
+				p.Branches = append(p.Branches, b)
+			}
+		}
+	}
+	sort.Strings(p.Branches)
+	return p
+}
+
+// correcoes: commits do menu Corrigir (marcados na mensagem) no PR da esteira e na branch padrão.
+func (c *Coletor) correcoes(repo string) []CorrecaoFeita {
+	visto := map[string]bool{}
+	out := []CorrecaoFeita{}
+	for _, ref := range []string{"esteira-qa/criar-esteira", ""} {
+		cs, err := c.GH.Commits(repo, ref, 100)
 		if err != nil {
 			continue
 		}
-		if st.Estado == "failure" || st.Estado == "error" {
-			d.Falhos++
-		}
-		if i == 0 {
-			d.Estado, d.Descricao, d.URL = st.Estado, st.Descricao, st.URL
-			d.Bloqueado = strings.Contains(strings.ToLower(st.Descricao), "blocked")
+		for _, cm := range cs {
+			msg := cm.Commit.Mensagem
+			if visto[cm.Sha] || !strings.Contains(msg, "Correção automática do diagnóstico da Esteira QA") {
+				continue
+			}
+			visto[cm.Sha] = true
+			titulo, corpo, _ := strings.Cut(msg, "\n")
+			corpo = strings.TrimSpace(strings.ReplaceAll(corpo, "Correção automática do diagnóstico da Esteira QA.", ""))
+			out = append(out, CorrecaoFeita{Sha: cm.Sha, Titulo: titulo, Corpo: corpo, Em: cm.Commit.Autor.Data, URL: cm.URL})
 		}
 	}
-	return d
+	sort.Slice(out, func(i, j int) bool { return out[i].Em.After(out[j].Em) })
+	return out
 }

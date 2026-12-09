@@ -206,6 +206,7 @@ func detectarReceitas(a repoArqs) []Receita {
 	// assim, cada projeto de teste vira uma suíte, e os de contêiner ficam só no Linux.
 	var projTeste []string
 	comConteiner := map[string]bool{}
+	banco := map[string][]string{} // projeto -> porta, base, usuário, senha do PostgreSQL de teste
 	for _, p := range a.lista {
 		if strings.HasSuffix(p, ".csproj") || strings.HasSuffix(p, ".fsproj") || strings.HasSuffix(p, ".vbproj") {
 			c := a.ler(p)
@@ -214,11 +215,13 @@ func detectarReceitas(a repoArqs) []Receita {
 				projTeste = append(projTeste, p)
 				if strings.Contains(strings.ToLower(c), "testcontainers") {
 					comConteiner[p] = true
+				} else if m := a.conexaoPg(path.Dir(p)); m != nil {
+					banco[p] = m
 				}
 			}
 		}
 	}
-	if temTesteNet && len(comConteiner) > 0 {
+	if temTesteNet && len(comConteiner)+len(banco) > 0 {
 		sort.Strings(projTeste)
 		mtp := strings.Contains(a.ler("global.json"), "Microsoft.Testing.Platform")
 		for _, alvo := range projTeste {
@@ -231,6 +234,12 @@ func detectarReceitas(a repoArqs) []Receita {
 			ferram := "dotnet test · " + strings.TrimSuffix(path.Base(alvo), path.Ext(alvo))
 			if so {
 				ferram += " (Testcontainers: só Linux)"
+			}
+			if pg := banco[alvo]; pg != nil {
+				// o teste espera um PostgreSQL no endereço fixo do código: a esteira sobe um igual (só Linux tem Docker)
+				so = true
+				ferram += " (PostgreSQL de teste: só Linux)"
+				cmd = bancoPg(i, pg) + cmd
 			}
 			rs = append(rs, Receita{Pilha: ".NET", Ferram: ferram, Dir: ".", Formato: "trx", setup: "dotnet", glob: i + "/**/*.trx", SoLinux: so,
 				passos: passo("Testes .NET ("+alvo+")", ".", cmd, so)})
@@ -300,7 +309,7 @@ func detectarReceitas(a repoArqs) []Receita {
 			r.passos = passo("Testes Node · mocha ("+d+")", d, fmt.Sprintf(`npx mocha --reporter xunit --reporter-option output="$RES/%s.xml" || true`, i), false)
 		case strings.Contains(script, "node --test"):
 			r.Ferram, r.Formato, r.glob = "node:test", "junit", i+".xml"
-			r.passos = passo("Testes Node · node:test ("+d+")", d, fmt.Sprintf(`node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="$RES/%s.xml" || true`, i), false)
+			r.passos = passo("Testes Node · node:test ("+d+")", d, fmt.Sprintf(`node --test --test-timeout=120000 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="$RES/%s.xml" || true`, i), false)
 		case script != "" && !strings.Contains(script, "playwright"):
 			cmd := "npm test"
 			if strings.Contains(script, "ng test") {
@@ -562,4 +571,31 @@ func dentroDeFlutter(a repoArqs, d string) bool {
 			return false
 		}
 	}
+}
+
+// conexão PostgreSQL fixa nos testes (Host=127.0.0.1;Port=55432;Database=x;Username=u;Password=p)
+var reConexaoPg = regexp.MustCompile(`Host=(?:127\.0\.0\.1|localhost);\s*Port=(\d{2,5});\s*Database=([\w-]+);\s*Username=([\w-]+);\s*Password=([^;"'\s]+)`)
+
+// conexaoPg: a primeira conexão PostgreSQL local escrita nos testes da pasta (nil se não houver).
+func (a repoArqs) conexaoPg(dir string) []string {
+	for _, p := range a.lista {
+		if !strings.HasSuffix(p, ".cs") && !strings.HasSuffix(p, ".json") {
+			continue
+		}
+		if dir != "." && !strings.HasPrefix(p, dir+"/") {
+			continue
+		}
+		if m := reConexaoPg.FindStringSubmatch(a.ler(p)); m != nil {
+			return m[1:]
+		}
+	}
+	return nil
+}
+
+// bancoPg: sobe o PostgreSQL que o teste espera e aguarda ele aceitar conexão TCP.
+func bancoPg(nome string, pg []string) string {
+	c := "pg-" + nome
+	return fmt.Sprintf(`docker run -d --name %[1]s -p 127.0.0.1:%[2]s:5432 -e POSTGRES_DB=%[3]s -e POSTGRES_USER=%[4]s -e POSTGRES_PASSWORD=%[5]s postgres:17-alpine
+for _ in $(seq 60); do docker exec %[1]s pg_isready -h 127.0.0.1 -U %[4]s -d %[3]s >/dev/null 2>&1 && break; sleep 1; done
+`, c, pg[0], shellQ(pg[1]), shellQ(pg[2]), shellQ(pg[3]))
 }

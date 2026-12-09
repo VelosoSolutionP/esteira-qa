@@ -79,6 +79,8 @@ func AnalisarJob(job, link, log string) []Problema {
 		{"DockerImageNotFoundException", "testes de integração com Testcontainers rodaram no Windows, que não roda contêiner Linux; a versão atual roda esses projetos só no Linux."},
 		{"generated/prisma/client.js' or its corresponding type declarations", "o build do Node rodou sem gerar o client do Prisma (ele é gerado no build e não fica no repositório)."},
 		{"@prisma/client did not initialize yet", "os testes do Node rodaram sem gerar o client do Prisma."},
+		{"The `npm ci` command can only install with an existing package-lock.json", "o job Node usava npm ci numa pasta sem package-lock.json; a versão atual instala com npm install."},
+		{"Npgsql.NpgsqlException : Failed to connect to 127.0.0.1", "os testes .NET esperam um PostgreSQL de teste e a esteira não subia nenhum; a versão atual sobe o banco que o teste pede (só no Linux)."},
 		{"No such image:", "testes de integração com contêiner rodaram no Windows, que não roda contêiner Linux; a versão atual roda esses projetos só no Linux."},
 	}
 	for _, r := range velha {
@@ -264,7 +266,7 @@ func semScript(ls []string) []string {
 func ExplicarPortao(ps []Problema) {
 	ambiente := false
 	for _, p := range ps {
-		if p.ID == EsteiraVelha && strings.Contains(p.Onde, "Testes (") {
+		if p.ID == EsteiraVelha && (strings.Contains(p.Onde, "Testes (") || strings.Contains(p.Causa, "PostgreSQL de teste")) {
 			ambiente = true
 		}
 	}
@@ -273,7 +275,7 @@ func ExplicarPortao(ps []Problema) {
 	}
 	for i := range ps {
 		if strings.HasPrefix(ps[i].ID, "portao:") {
-			ps[i].Causa = "Provavelmente não é defeito do código: as falhas vêm dos testes de contêiner rodando no Windows (veja o card da esteira). Atualize a esteira e o portão roda de novo; se ainda barrar, aí são falhas reais."
+			ps[i].Causa = "Provavelmente não é defeito do código: as falhas vêm do ambiente de teste (contêiner no Windows ou banco de teste que a esteira não subia; veja o card da esteira). Atualize a esteira e o portão roda de novo; se ainda barrar, aí são falhas reais."
 			ps[i].Passos = []string{"Clique em Atualizar a esteira (card acima).", "Espere a esteira rodar no PR e diagnostique de novo."}
 		}
 	}

@@ -40,6 +40,8 @@ type Pedido struct {
 	Ambientes []string
 	Sistemas  []string // linux, windows
 	PastaTemp string
+	// Plataforma: github (padrão), gitlab ou azure.
+	Plataforma string
 }
 
 type ReceitaInfo struct {
@@ -52,21 +54,23 @@ type ReceitaInfo struct {
 }
 
 type Esteira struct {
-	Repo      string        `json:"repo"`
-	Pilhas    []string      `json:"pilhas"`
-	Receitas  []ReceitaInfo `json:"receitas"`
-	Sistemas  []string      `json:"sistemas"`
-	JobsZest  []string      `json:"jobsZest"`
-	Jobs      []string      `json:"jobs"`
-	CI        string        `json:"ci"`
-	QaIni     string        `json:"qaIni"`
-	TemQaIni  bool          `json:"temQaIni"`
-	Avisos    []string      `json:"avisos"`
-	SemTestes bool          `json:"semTestes"`
-	Travavel  bool          `json:"travavel"`  // o GitHub deixa travar o merge (público ou plano pago); o painel preenche
-	Suportado bool          `json:"suportado"` // sempre true: toda stack ganha esteira (sem testes, o portão só avisa)
-	EqaCommit string        `json:"eqaCommit"`
-	PeCommit  string        `json:"peCommit"`
+	Repo       string        `json:"repo"`
+	Pilhas     []string      `json:"pilhas"`
+	Receitas   []ReceitaInfo `json:"receitas"`
+	Sistemas   []string      `json:"sistemas"`
+	JobsZest   []string      `json:"jobsZest"`
+	Jobs       []string      `json:"jobs"`
+	CI         string        `json:"ci"`
+	QaIni      string        `json:"qaIni"`
+	TemQaIni   bool          `json:"temQaIni"`
+	Avisos     []string      `json:"avisos"`
+	SemTestes  bool          `json:"semTestes"`
+	Travavel   bool          `json:"travavel"`  // o GitHub deixa travar o merge (público ou plano pago); o painel preenche
+	Suportado  bool          `json:"suportado"` // sempre true: toda stack ganha esteira (sem testes, o portão só avisa)
+	Plataforma string        `json:"plataforma"`
+	Arquivo    string        `json:"arquivo"` // onde a esteira fica no repositório
+	EqaCommit  string        `json:"eqaCommit"`
+	PeCommit   string        `json:"peCommit"`
 }
 
 const baseMinima = `name: ci
@@ -159,6 +163,30 @@ func montarPasta(ctx context.Context, p Pedido, dir string, arquivos map[string]
 		}
 	}
 	e.SemTestes = len(rs) == 0
+	if e.SemTestes {
+		e.Avisos = append(e.Avisos, "Nenhum teste automatizado encontrado: o portão de QA vai aprovar com aviso \"sem evidência\" até existir teste. Quando houver, troque ExigirExecucao=nao por sim no qa.ini.")
+	}
+	e.QaIni = qaIni(nomeCurto(p.Repo), !e.SemTestes)
+	switch p.Plataforma {
+	case GitLab:
+		e.Plataforma, e.Arquivo = GitLab, ".gitlab-ci.yml"
+		if arquivos[e.Arquivo] {
+			e.Avisos = append(e.Avisos, "O repositório já tem .gitlab-ci.yml: o MR substitui esse arquivo (revise o diff antes do merge).")
+		}
+		e.CI = gerarGitLab(e, p, rs, ra)
+		e.Jobs = jobsTopo(e.CI)
+		e.Avisos = append(e.Avisos, avisosWindows(p, rs, e.Jobs)...)
+		return e, nil
+	case Azure:
+		e.Plataforma, e.Arquivo = Azure, "azure-pipelines.yml"
+		if arquivos[e.Arquivo] {
+			e.Avisos = append(e.Avisos, "O repositório já tem azure-pipelines.yml: o PR substitui esse arquivo (revise o diff antes do merge).")
+		}
+		e.CI = gerarAzure(e, p, rs, ra)
+		e.Jobs = jobsAzure(e.CI)
+		return e, nil
+	}
+	e.Plataforma, e.Arquivo = GitHub, ".github/workflows/ci.yml"
 
 	base := ""
 	if p.Zest != "" {
@@ -191,15 +219,11 @@ func montarPasta(ctx context.Context, p Pedido, dir string, arquivos map[string]
 		}
 	}
 	e.JobsZest = append(e.JobsZest, jobsDe(base)...)
-	if e.SemTestes {
-		e.Avisos = append(e.Avisos, "Nenhum teste automatizado encontrado: o portão de QA vai aprovar com aviso \"sem evidência\" até existir teste. Quando houver, troque ExigirExecucao=nao por sim no qa.ini.")
-	}
 	if arquivos[".github/workflows/ci.yml"] {
 		e.Avisos = append(e.Avisos, "O repositório já tem .github/workflows/ci.yml: o PR substitui esse arquivo (revise o diff antes do merge).")
 	}
 	e.CI = completar(base, e, p, rs, ra)
 	e.Jobs = append(e.Jobs, jobsDe(e.CI)...)
-	e.QaIni = qaIni(nomeCurto(p.Repo), !e.SemTestes)
 	return e, nil
 }
 

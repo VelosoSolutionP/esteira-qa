@@ -148,3 +148,41 @@ export const CRITERIOS_QA: { codigos: string[]; nome: string; o_que: string; tip
   { codigos: ["instaveis"], nome: "Testes instáveis", o_que: "passou só na nova tentativa: aparece como aviso, nunca como verde limpo", tipo: "avisa" },
   { codigos: ["ausencia_rasa"], nome: "Prova de ausência", o_que: "\"não deve acontecer\" provado por mais de um caminho/configuração", tipo: "avisa" },
 ];
+
+/** Vulnerabilidades por execução (mais antiga à esquerda): crítica embaixo, alta em cima, zerada em verde. */
+export function HistoricoVulns({ pontos, escala }: { pontos: Saude["historico"]; escala: number }) {
+  const h = 36;
+  const w = 10;
+  const larg = Math.max(1, pontos.length) * (w + 3);
+  return (
+    <svg viewBox={`0 0 ${larg} ${h}`} style={{ width: larg, height: h }} role="img"
+      aria-label={`vulnerabilidades por execução: ${pontos.map((p) => p.criticas + p.altas).join(", ")}`}>
+      {pontos.map((p, i) => {
+        const tot = p.criticas + p.altas;
+        const ht = tot === 0 ? 3 : Math.max(4, (h - 2) * (tot / Math.max(1, escala)));
+        const hc = tot === 0 ? 0 : ht * (p.criticas / tot);
+        const x = i * (w + 3);
+        return (
+          <g key={i}>
+            <title>{`${new Date(p.em).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}: ${p.criticas} crítica(s), ${p.altas} alta(s)${p.verde ? " · esteira verde" : ""}`}</title>
+            {tot === 0 ? (
+              <rect x={x} y={h - 3} width={w} height={3} rx={1.5} fill="#0aac23" />
+            ) : (
+              <>
+                <rect x={x} y={h - ht} width={w} height={ht - hc} rx={2} fill="#e76624" />
+                {hc > 0 && <rect x={x} y={h - hc} width={w} height={hc} fill="#dc3c3d" />}
+              </>
+            )}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+export function tempo(seg: number | undefined) {
+  if (seg == null || !isFinite(seg)) return "—";
+  if (seg < 90) return `${Math.round(seg)} s`;
+  if (seg < 3600) return `${(seg / 60).toFixed(1).replace(".", ",")} min`;
+  return `${(seg / 3600).toFixed(1).replace(".", ",")} h`;
+}
