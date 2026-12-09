@@ -13,6 +13,8 @@ RUN npm run build
 
 # runtime sem shell nem gerenciador de pacotes (mesmo modelo do painel Mundo ZEST)
 FROM gcr.io/distroless/nodejs24-debian13:nonroot
+# correção da Esteira QA: pacotes do sistema com versão corrigida
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
 COPY --from=build --chown=65532:65532 /app/.next/standalone ./
