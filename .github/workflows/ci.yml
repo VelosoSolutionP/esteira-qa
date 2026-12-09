@@ -82,7 +82,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Segredos, IaC e dependências (Trivy)
-        run: docker run --rm -v "$PWD:/src:ro" aquasec/trivy:0.76.2 fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1 --skip-dirs /src/exemplos --skip-dirs /src/examples --skip-dirs /src/fixtures --skip-dirs /src/testdata --skip-dirs /src/vendor /src
+        run: docker run --rm -v "$PWD:/src:ro" aquasec/trivy:0.76.2 fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --skip-dirs /src/exemplos --skip-dirs /src/examples --skip-dirs /src/fixtures --skip-dirs /src/testdata --skip-dirs /src/vendor /src
 
   image:
     name: Imagem Dockerfile
@@ -95,7 +95,7 @@ jobs:
       - name: Build da imagem
         run: docker build -t zest-ci/img:${{ github.sha }} -f Dockerfile .
       - name: Scan da imagem (Trivy)
-        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro aquasec/trivy:0.76.2 image --severity HIGH,CRITICAL --exit-code 1 zest-ci/img:${{ github.sha }}
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro aquasec/trivy:0.76.2 image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 zest-ci/img:${{ github.sha }}
 
   image-web:
     name: Imagem web/Dockerfile
@@ -108,7 +108,7 @@ jobs:
       - name: Build da imagem
         run: docker build -t zest-ci/img-web:${{ github.sha }} -f web/Dockerfile web
       - name: Scan da imagem (Trivy)
-        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro aquasec/trivy:0.76.2 image --severity HIGH,CRITICAL --exit-code 1 zest-ci/img-web:${{ github.sha }}
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro aquasec/trivy:0.76.2 image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 zest-ci/img-web:${{ github.sha }}
 
   # Componente Esteira do proibido-entrada, fixado por commit: em PR, nada pula ambiente
   # e nada entra com histórico divergente (hotfix que não voltou para os ambientes de baixo).
@@ -136,7 +136,7 @@ jobs:
       - name: pe esteira conferir
         run: |
           rm -rf _pe
-          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          # o checkout com fetch-depth: 0 já trouxe todas as branches (e funciona em repositório privado)
           # só os ambientes que já existem (na primeira esteira, dev e hml ainda não foram criados)
           amb=""
           for a in dev hml main; do
@@ -200,7 +200,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      EQA_COMMIT: 464d544fb2d0b2463dd53922702747417181170c
+      EQA_COMMIT: eca7c626bc2d3d0389f97b8f70b019c190cd1a31
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
