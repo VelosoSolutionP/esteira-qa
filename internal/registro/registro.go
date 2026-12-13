@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 )
 
@@ -165,7 +166,7 @@ func travar(caminho string) (func(), error) {
 			}
 			return func() { _ = os.Remove(caminho) }, nil
 		}
-		if !errors.Is(err, os.ErrExist) {
+		if !errors.Is(err, os.ErrExist) && !(runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission)) {
 			return nil, err
 		}
 		if st, e := os.Stat(caminho); e == nil && time.Since(st.ModTime()) > 2*time.Minute {
