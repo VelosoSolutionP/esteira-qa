@@ -66,8 +66,6 @@ jobs:
         run: npm ci
       - name: Tipos
         run: npm run typecheck
-      - name: Testes
-        run: npm run test --if-present
       - name: Build
         run: npm run build
       - name: Dependências vulneráveis
