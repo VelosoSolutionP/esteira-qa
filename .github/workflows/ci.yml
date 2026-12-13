@@ -1,7 +1,7 @@
 # Esteira montada pela Esteira QA (fábrica) para VelosoSolutionP/esteira-qa:
 #   base         ZEST Pipeline (Mundo ZEST): build, segurança e imagens
 #   promocao     pe esteira conferir (proibido-entrada): nada pula dev → hml → main
-#   testes       a suíte de cada stack em linux e windows
+#   testes       a suíte de cada stack em linux e windows e macos
 #   portao-qa    eqa: os resultados de todos os sistemas viram evidência; falha em um só já conta
 #   esteira-ok   único check exigido pelas regras das branches
 # Gerado pelo ZEST Pipeline. Revise antes do merge.
@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: stable
+          go-version-file: go.mod
           cache-dependency-path: go.sum
       - name: Formatação
         run: test -z "$(gofmt -l .)"
@@ -82,7 +82,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Segredos, IaC e dependências (Trivy)
-        run: docker run --rm -v "$PWD:/src:ro" aquasec/trivy:0.76.2 fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --skip-dirs /src/exemplos --skip-dirs /src/examples --skip-dirs /src/fixtures --skip-dirs /src/testdata --skip-dirs /src/vendor /src
+        run: docker run --rm -v "$PWD:/src:ro" aquasec/trivy:0.76.2 fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL,MEDIUM --ignore-unfixed --exit-code 1 --skip-dirs /src/exemplos --skip-dirs /src/examples --skip-dirs /src/fixtures --skip-dirs /src/testdata --skip-dirs /src/vendor /src
 
   image:
     name: Imagem Dockerfile
@@ -95,7 +95,7 @@ jobs:
       - name: Build da imagem
         run: docker build -t zest-ci/img:${{ github.sha }} -f Dockerfile .
       - name: Scan da imagem (Trivy)
-        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro aquasec/trivy:0.76.2 image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 zest-ci/img:${{ github.sha }}
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro aquasec/trivy:0.76.2 image --severity HIGH,CRITICAL,MEDIUM --ignore-unfixed --exit-code 1 zest-ci/img:${{ github.sha }}
 
   image-web:
     name: Imagem web/Dockerfile
@@ -108,7 +108,7 @@ jobs:
       - name: Build da imagem
         run: docker build -t zest-ci/img-web:${{ github.sha }} -f web/Dockerfile web
       - name: Scan da imagem (Trivy)
-        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro aquasec/trivy:0.76.2 image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 zest-ci/img-web:${{ github.sha }}
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro aquasec/trivy:0.76.2 image --severity HIGH,CRITICAL,MEDIUM --ignore-unfixed --exit-code 1 zest-ci/img-web:${{ github.sha }}
 
   # Componente Esteira do proibido-entrada, fixado por commit: em PR, nada pula ambiente
   # e nada entra com histórico divergente (hotfix que não voltou para os ambientes de baixo).
@@ -122,6 +122,22 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: dev e hml alinhadas
+        if: github.base_ref == 'hml'
+        run: |
+          for b in dev hml; do
+            git fetch --no-tags origin "$b:refs/remotes/origin/$b" 2>/dev/null || true
+          done
+          if ! git show-ref --verify --quiet refs/remotes/origin/dev || ! git show-ref --verify --quiet refs/remotes/origin/hml; then
+            echo "dev ou hml ainda não existe: nada a alinhar"; exit 0
+          fi
+          if ! git merge-base --is-ancestor origin/hml origin/dev; then
+            echo "::error::dev e hml não estão alinhadas: hml tem commits que não estão em dev."
+            echo "commits em hml fora de dev:"; git log --oneline --no-decorate origin/dev..origin/hml
+            echo "diff resumido:"; git diff --stat origin/dev...origin/hml
+            exit 1
+          fi
+          echo "dev e hml alinhadas."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: VelosoSolutionP/proibido-entrada
@@ -161,6 +177,8 @@ jobs:
             runner: ubuntu-latest
           - so: windows
             runner: windows-latest
+          - so: macos
+            runner: macos-latest
     defaults:
       run:
         shell: bash
@@ -214,9 +232,20 @@ jobs:
           GOTOOLCHAIN=auto GOBIN="$RUNNER_TEMP/bin" go install "github.com/VelosoSolutionP/esteira-qa/cmd/eqa@$EQA_COMMIT"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
         with:
-          pattern: resultados-*
-          path: _r
+          name: resultados-linux
+          path: _r/resultados-linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: resultados-windows
+          path: _r/resultados-windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: resultados-macos
+          path: _r/resultados-macos
       - name: Portão de QA
         run: |
           set +e
@@ -224,7 +253,7 @@ jobs:
           if [ -f qa/plano.json ]; then eqa plano qa/plano.json || exit 2; fi
           falta=0
           imp() { fmt=$1; so=$2; shift 2; for f in "$@"; do [ -f "$f" ] || continue; eqa importar "$fmt" "$f" --config "$so" || echo "::warning::não deu para importar $f"; done; }
-          for so in linux windows; do
+          for so in linux windows macos; do
             d="_r/resultados-$so"
             if [ ! -d "$d" ]; then echo "::error::os testes em $so não rodaram (veja o job Testes ($so))"; falta=1; continue; fi
             imp gotest "$so" "$d/go-1.json"
